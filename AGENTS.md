@@ -23,7 +23,7 @@ a camera stack, an audio calibration tree, or a face library.
 | --- | --- |
 | `src/main.cc` | Argument parsing. Exit 2 on usage, otherwise `Run` |
 | `src/root.cc` | Classify `--root` and resolve a device path to a host path |
-| `src/walk.cc` | List regular files and symlinks under one partition. Skip a symlink to `toybox` or `toybox_*`. Do not stop at a mount point |
+| `src/walk.cc` | List regular files and symlinks under one partition. Skip a symlink to `toybox` or `toybox_*`. Skip a mount from `/proc/mounts` that is strictly inside the partition |
 | `src/rc.cc` | The init rc subset that names a file |
 | `src/elf.cc` | Little-endian ELF32 and ELF64 dynamic segment, plus path-shaped strings |
 | `src/trace.cc` | Union the selected mechanisms and write the list |

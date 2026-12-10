@@ -10,7 +10,14 @@ fi
 BIN=$1
 HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+HIDDEN=
+cleanup() {
+    if [ -n "$HIDDEN" ]; then
+        umount "$HIDDEN" 2>/dev/null || true
+    fi
+    rm -rf "$TMP"
+}
+trap cleanup EXIT
 fail=0
 
 # Keep mechanism notes out of the test log unless a command names its own report.
@@ -62,6 +69,22 @@ mkdir -p "$sib/vendor/etc/init"
 echo 'service vendor.ls /vendor/bin/ls' > "$sib/vendor/etc/init/ls.rc"
 got=$(gen --root "$sib" --mechanism rc --only-reached --entries-from rc)
 check sibling-toybox-rc "" "$got"
+
+mnt=$TMP/mounted
+mkdir -p "$mnt/vendor/bin" "$mnt/vendor/extra/data" "$mnt/vendor/payload"
+echo bin > "$mnt/vendor/bin/a"
+echo payload > "$mnt/vendor/payload/file"
+echo hidden > "$mnt/vendor/extra/data/secret"
+if unshare -m -r true 2>/dev/null; then
+    got=$(unshare -m -r sh -c '
+        mount --bind "$1/vendor/extra/data" "$1/vendor/payload"
+        "$2" --root "$1" --partition vendor --report /dev/null
+    ' sh "$mnt" "$BIN")
+    want=$(printf '%s\n' vendor/bin/a vendor/extra/data/secret)
+    check mount-skip "$want" "$got"
+else
+    echo "ok  mount-skip-skipped"
+fi
 
 got=$(gen --root "$sib" --write-baseline --partition system)
 want=$(printf '%s\n' system/bin/sh system/vendor)

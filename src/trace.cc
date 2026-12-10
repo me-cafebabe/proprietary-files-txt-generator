@@ -561,8 +561,13 @@ int Run(const Request& request, std::string* error) {
         return 1;
     }
 
+    std::set<std::string> mounts;
+    Status mount_status = LoadMountPoints(&mounts);
     Evidence ev;
     ev.notes.push_back(std::string("root ") + RootKindName(root.kind()) + " " + root.host());
+    if (!mount_status.ok) {
+        ev.notes.push_back(mount_status.message);
+    }
     for (const Partition& partition : located) {
         if (partition.dangling && partition.host_dir.empty()) {
             ev.notes.push_back("partition " + partition.name + " dangles" +
@@ -593,7 +598,7 @@ int Run(const Request& request, std::string* error) {
                 }
             }
             WalkResult walked;
-            Status walked_status = WalkPartition(which, partition, skip, &walked);
+            Status walked_status = WalkPartition(which, partition, skip, mounts, &walked);
             if (!walked_status.ok) {
                 return walked_status;
             }
@@ -800,10 +805,17 @@ int Run(const Request& request, std::string* error) {
         }
     }
 
+    std::vector<std::string> partition_hosts;
+    for (const Partition& partition : located) {
+        if (!partition.host_dir.empty()) {
+            partition_hosts.push_back(partition.host_dir);
+        }
+    }
     std::vector<std::string> emitted;
     std::vector<std::string> unreached;
     for (const std::string& path : ev.paths) {
-        if (!UnderPartition(path, partitions) || PointsAtToybox(root, path)) {
+        if (!UnderPartition(path, partitions) || PointsAtToybox(root, path) ||
+            OnInnerMount(root, path, partition_hosts, mounts)) {
             continue;
         }
         const std::set<std::string>& why = ev.why[path];

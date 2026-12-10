@@ -58,8 +58,9 @@ on a newer workstation still runs on an Android emulator.
 `system`, `system_ext`, `product`, or any other directory that is a partition.
 `lost+found` is skipped. A symlink to the toybox program (`toybox` or
 `toybox_*`, such as `toybox_vendor`) is skipped; the toybox binary itself
-stays. The walk does not stop at a mount point, so a filesystem mounted
-inside the partition is listed under that partition's prefix.
+stays. `/proc/mounts` is read, and a filesystem mounted inside the partition
+is not walked. The partition's own mount is still walked. The report names
+each skipped mount point.
 
 ## Baseline
 
