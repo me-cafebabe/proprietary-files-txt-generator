@@ -18,6 +18,7 @@ struct Request {
     std::string root;
     std::string baseline_root;
     std::string baseline_file;
+    std::string module_info;
     std::string output_path;
     std::string report_path;
     std::vector<std::string> partitions;

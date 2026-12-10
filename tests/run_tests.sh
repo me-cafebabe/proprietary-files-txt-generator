@@ -194,7 +194,7 @@ else
 fi
 
 printf '%s\n' vendor/etc/unused.txt '# comment' > "$TMP/baseline.txt"
-got=$(gen --root "$tree" --baseline "$TMP/baseline.txt")
+got=$(gen --root "$tree" --baseline "$TMP/baseline.txt" --report "$TMP/baseline.report")
 want=$(printf '%s\n' \
     odm/etc/b \
     vendor/bin/a \
@@ -209,6 +209,50 @@ want=$(printf '%s\n' \
     vendor/lib64/libneeded.so \
     vendor/lib64/libonly.so)
 check baseline "$want" "$got"
+if ! grep -q 'warning: filtered by baseline: vendor/etc/unused.txt$' "$TMP/baseline.report"; then
+    echo "FAIL baseline-warning" >&2
+    fail=1
+else
+    echo "ok  baseline-warning"
+fi
+
+cat > "$TMP/module-info.json" <<'EOF'
+{
+  "libneeded": {
+    "module_name": "libneeded",
+    "installed": [
+      "out/target/product/dev/vendor/lib64/libneeded.so",
+      "out/host/linux-x86/bin/not-a-partition"
+    ]
+  },
+  "unused_etc": {
+    "installed": ["out/target/product/dev/data/nativetest/unused.txt"]
+  }
+}
+EOF
+got=$(gen --root "$tree" --module-info "$TMP/module-info.json" --report "$TMP/module-info.report")
+want=$(printf '%s\n' \
+    odm/etc/b \
+    vendor/bin/a \
+    vendor/bin/abs \
+    vendor/bin/extra \
+    vendor/bin/foo \
+    vendor/bin/foo32 \
+    vendor/etc/init/extra.rc \
+    vendor/etc/init/foo.rc \
+    vendor/etc/keep.cfg \
+    vendor/etc/unused.txt \
+    vendor/lib/libonly.so \
+    vendor/lib64/libonly.so)
+check module-info "$want" "$got"
+if ! grep -q 'warning: filtered by baseline: vendor/lib64/libneeded.so (libneeded)$' \
+    "$TMP/module-info.report"; then
+    echo "FAIL module-info-warning" >&2
+    cat "$TMP/module-info.report" >&2
+    fail=1
+else
+    echo "ok  module-info-warning"
+fi
 
 base=$TMP/base
 mkdir -p "$base/vendor/etc"

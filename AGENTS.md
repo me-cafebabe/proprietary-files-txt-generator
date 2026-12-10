@@ -65,8 +65,12 @@ do not remove paths unless `--only-reached` is set, in which case a path must
 carry `rc`, `static`, `ldd`, or `proc`.
 
 `--write-baseline` is the same walk as `filelist` and exits before tracing.
-`--baseline` subtracts paths. A `content` hit (same relative path, different
-bytes, against `--baseline-root`) is kept anyway.
+`--baseline` subtracts paths. `--module-info` subtracts `installed` paths from
+`module-info.json` (partition paths only) and is the set of modules the tree
+can build, not the set this product installs. A path that is left out is a
+`warning: filtered by baseline` line, with the module name when it came from
+`module-info.json`. A `content` hit (same relative path, different bytes,
+against `--baseline-root`) is kept anyway.
 
 `static` resolves `DT_NEEDED` for one Android ABI. Search the runpath (with
 `$ORIGIN` replaced by the referring file's directory), then that file's own

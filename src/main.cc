@@ -22,6 +22,7 @@ void Usage(std::ostream& out) {
            "  --root PATH              image root: product output, partition dump, or Android tree\n"
            "  --partition NAME         partition to list; repeats; replaces vendor and odm\n"
            "  --baseline FILE          paths to leave out, one relative path per line\n"
+           "  --module-info FILE       module-info.json; its installed paths are a baseline\n"
            "  --baseline-root PATH     tree compared by --mechanism content\n"
            "  --write-baseline         write the walked path list and exit\n"
            "  --mechanism NAME         filelist, content, rc, static, ldd, or proc; repeats\n"
@@ -67,6 +68,12 @@ int main(int argc, char** argv) {
                 return 2;
             }
             request.baseline_file = value;
+        } else if (arg == "--module-info") {
+            const char* value = need(arg.c_str());
+            if (value == nullptr) {
+                return 2;
+            }
+            request.module_info = value;
         } else if (arg == "--baseline-root") {
             const char* value = need(arg.c_str());
             if (value == nullptr) {

@@ -67,7 +67,15 @@ each skipped mount point.
 `--write-baseline` prints the walked list and exits. That list is the file to
 pass as `--baseline` for a later tree: paths in the baseline are left out,
 except where `--mechanism content` shows the same path with different bytes.
-Baseline lines are one relative path each. `#` starts a comment.
+Each path left out is reported as `warning: filtered by baseline`. Baseline
+lines are one relative path each. `#` starts a comment.
+
+`--module-info` reads `module-info.json`. Every `installed` path under a
+partition (`system`, `system_ext`, `product`, `vendor`, `odm`, and the `dlkm`
+partitions) is a baseline path. That list is every module the tree can install,
+not only the modules this product installs, so a filtered path is one that can
+be built from source. The warning names the module. Host, data, and test
+installs are ignored.
 
 ```sh
 proprietary-files-txt-generator --write-baseline --root <product-out> \

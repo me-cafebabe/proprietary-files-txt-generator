@@ -61,7 +61,27 @@ bool Inside(const std::string& parent, const std::string& child) {
            child[parent.size()] == '/';
 }
 
-Status LoadBaseline(const std::string& path, std::set<std::string>* out) {
+struct Baseline {
+    std::set<std::string> paths;
+    // Module names from module-info.json that install each path. Empty for a
+    // plain path list.
+    std::map<std::string, std::set<std::string>> modules;
+};
+
+void AddBaselinePath(Baseline* out, std::string path, const std::string& module) {
+    while (!path.empty() && path.front() == '/') {
+        path.erase(path.begin());
+    }
+    if (path.empty()) {
+        return;
+    }
+    out->paths.insert(path);
+    if (!module.empty()) {
+        out->modules[path].insert(module);
+    }
+}
+
+Status LoadBaseline(const std::string& path, Baseline* out) {
     std::ifstream in(path);
     if (!in) {
         return Status::Fail("baseline " + path + ": " + std::strerror(errno));
@@ -76,12 +96,408 @@ Status LoadBaseline(const std::string& path, std::set<std::string>* out) {
         if (line.empty()) {
             continue;
         }
-        while (!line.empty() && line.front() == '/') {
-            line.erase(line.begin());
-        }
-        out->insert(line);
+        AddBaselinePath(out, std::move(line), "");
     }
     return Status::Ok();
+}
+
+bool IsInstallPartition(std::string_view name) {
+    static const char* kPartitions[] = {"system",     "system_ext", "product",     "vendor",
+                                        "odm",        "vendor_dlkm", "odm_dlkm",   "system_dlkm"};
+    for (const char* partition : kPartitions) {
+        if (name == partition) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// installed entries look like out/target/product/<device>/vendor/lib/libfoo.so.
+// Keep the partition-relative device path. Host, data, and test installs are not
+// images of a partition.
+std::optional<std::string> InstalledDevicePath(std::string_view installed) {
+    std::vector<std::string> parts;
+    std::string token;
+    for (char ch : installed) {
+        if (ch == '/') {
+            if (!token.empty()) {
+                parts.push_back(token);
+                token.clear();
+            }
+            continue;
+        }
+        token.push_back(ch);
+    }
+    if (!token.empty()) {
+        parts.push_back(token);
+    }
+    if (parts.empty()) {
+        return std::nullopt;
+    }
+    std::size_t start = parts.size();
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i >= 2 && parts[i - 2] == "product" && IsInstallPartition(parts[i])) {
+            start = i;
+            break;
+        }
+    }
+    if (start == parts.size() && IsInstallPartition(parts[0])) {
+        start = 0;
+    }
+    if (start == parts.size()) {
+        return std::nullopt;
+    }
+    std::string path;
+    for (std::size_t i = start; i < parts.size(); ++i) {
+        if (!path.empty()) {
+            path.push_back('/');
+        }
+        path += parts[i];
+    }
+    return path;
+}
+
+// The slice of module-info.json this tool needs: each module's installed paths.
+class ModuleInfoParser {
+  public:
+    explicit ModuleInfoParser(std::string_view text) : text_(text) {}
+
+    Status Parse(Baseline* out) {
+        out_ = out;
+        SkipWs();
+        Status status = ParseModuleObject();
+        if (!status.ok) {
+            return status;
+        }
+        SkipWs();
+        if (i_ != text_.size()) {
+            return Fail("trailing data");
+        }
+        return Status::Ok();
+    }
+
+  private:
+    Status Fail(const std::string& message) const {
+        return Status::Fail("module-info: " + message + " at offset " + std::to_string(i_));
+    }
+
+    void SkipWs() {
+        while (i_ < text_.size() && (text_[i_] == ' ' || text_[i_] == '\t' || text_[i_] == '\n' ||
+                                     text_[i_] == '\r')) {
+            ++i_;
+        }
+    }
+
+    bool Consume(char ch) {
+        SkipWs();
+        if (i_ < text_.size() && text_[i_] == ch) {
+            ++i_;
+            return true;
+        }
+        return false;
+    }
+
+    Status Expect(char ch) {
+        if (!Consume(ch)) {
+            return Fail(std::string("expected '") + ch + "'");
+        }
+        return Status::Ok();
+    }
+
+    Status ParseString(std::string* out) {
+        SkipWs();
+        if (i_ >= text_.size() || text_[i_] != '"') {
+            return Fail("expected string");
+        }
+        ++i_;
+        out->clear();
+        while (i_ < text_.size()) {
+            char ch = text_[i_++];
+            if (ch == '"') {
+                return Status::Ok();
+            }
+            if (ch != '\\') {
+                out->push_back(ch);
+                continue;
+            }
+            if (i_ >= text_.size()) {
+                return Fail("truncated escape");
+            }
+            char esc = text_[i_++];
+            switch (esc) {
+                case '"':
+                case '\\':
+                case '/':
+                    out->push_back(esc);
+                    break;
+                case 'b':
+                    out->push_back('\b');
+                    break;
+                case 'f':
+                    out->push_back('\f');
+                    break;
+                case 'n':
+                    out->push_back('\n');
+                    break;
+                case 'r':
+                    out->push_back('\r');
+                    break;
+                case 't':
+                    out->push_back('\t');
+                    break;
+                case 'u':
+                    if (i_ + 4 > text_.size()) {
+                        return Fail("truncated unicode escape");
+                    }
+                    out->push_back('?');
+                    i_ += 4;
+                    break;
+                default:
+                    return Fail("bad escape");
+            }
+        }
+        return Fail("unterminated string");
+    }
+
+    Status SkipString() {
+        std::string ignored;
+        return ParseString(&ignored);
+    }
+
+    Status SkipValue() {
+        SkipWs();
+        if (i_ >= text_.size()) {
+            return Fail("expected value");
+        }
+        char ch = text_[i_];
+        if (ch == '"') {
+            return SkipString();
+        }
+        if (ch == '{') {
+            return SkipObject();
+        }
+        if (ch == '[') {
+            return SkipArray();
+        }
+        if (ch == 't' || ch == 'f' || ch == 'n' || ch == '-' || (ch >= '0' && ch <= '9')) {
+            while (i_ < text_.size() && text_[i_] != ',' && text_[i_] != '}' && text_[i_] != ']' &&
+                   text_[i_] != ' ' && text_[i_] != '\n' && text_[i_] != '\r' && text_[i_] != '\t') {
+                ++i_;
+            }
+            return Status::Ok();
+        }
+        return Fail("expected value");
+    }
+
+    Status SkipObject() {
+        Status status = Expect('{');
+        if (!status.ok) {
+            return status;
+        }
+        SkipWs();
+        if (Consume('}')) {
+            return Status::Ok();
+        }
+        while (true) {
+            status = SkipString();
+            if (!status.ok) {
+                return status;
+            }
+            status = Expect(':');
+            if (!status.ok) {
+                return status;
+            }
+            status = SkipValue();
+            if (!status.ok) {
+                return status;
+            }
+            SkipWs();
+            if (Consume('}')) {
+                return Status::Ok();
+            }
+            status = Expect(',');
+            if (!status.ok) {
+                return status;
+            }
+        }
+    }
+
+    Status SkipArray() {
+        Status status = Expect('[');
+        if (!status.ok) {
+            return status;
+        }
+        SkipWs();
+        if (Consume(']')) {
+            return Status::Ok();
+        }
+        while (true) {
+            status = SkipValue();
+            if (!status.ok) {
+                return status;
+            }
+            SkipWs();
+            if (Consume(']')) {
+                return Status::Ok();
+            }
+            status = Expect(',');
+            if (!status.ok) {
+                return status;
+            }
+        }
+    }
+
+    Status ParseInstalledArray(const std::string& module) {
+        Status status = Expect('[');
+        if (!status.ok) {
+            return status;
+        }
+        SkipWs();
+        if (Consume(']')) {
+            return Status::Ok();
+        }
+        while (true) {
+            std::string installed;
+            status = ParseString(&installed);
+            if (!status.ok) {
+                return status;
+            }
+            if (auto device = InstalledDevicePath(installed)) {
+                AddBaselinePath(out_, *device, module);
+            }
+            SkipWs();
+            if (Consume(']')) {
+                return Status::Ok();
+            }
+            status = Expect(',');
+            if (!status.ok) {
+                return status;
+            }
+        }
+    }
+
+    Status ParseModuleObject() {
+        Status status = Expect('{');
+        if (!status.ok) {
+            return status;
+        }
+        SkipWs();
+        if (Consume('}')) {
+            return Status::Ok();
+        }
+        while (true) {
+            std::string module;
+            status = ParseString(&module);
+            if (!status.ok) {
+                return status;
+            }
+            status = Expect(':');
+            if (!status.ok) {
+                return status;
+            }
+            SkipWs();
+            if (i_ < text_.size() && text_[i_] == '{') {
+                status = ParseModuleBody(module);
+            } else {
+                status = SkipValue();
+            }
+            if (!status.ok) {
+                return status;
+            }
+            SkipWs();
+            if (Consume('}')) {
+                return Status::Ok();
+            }
+            status = Expect(',');
+            if (!status.ok) {
+                return status;
+            }
+        }
+    }
+
+    Status ParseModuleBody(const std::string& module) {
+        Status status = Expect('{');
+        if (!status.ok) {
+            return status;
+        }
+        SkipWs();
+        if (Consume('}')) {
+            return Status::Ok();
+        }
+        while (true) {
+            std::string key;
+            status = ParseString(&key);
+            if (!status.ok) {
+                return status;
+            }
+            status = Expect(':');
+            if (!status.ok) {
+                return status;
+            }
+            if (key == "installed") {
+                SkipWs();
+                if (i_ < text_.size() && text_[i_] == '[') {
+                    status = ParseInstalledArray(module);
+                } else {
+                    status = SkipValue();
+                }
+            } else {
+                status = SkipValue();
+            }
+            if (!status.ok) {
+                return status;
+            }
+            SkipWs();
+            if (Consume('}')) {
+                return Status::Ok();
+            }
+            status = Expect(',');
+            if (!status.ok) {
+                return status;
+            }
+        }
+    }
+
+    std::string_view text_;
+    std::size_t i_ = 0;
+    Baseline* out_ = nullptr;
+};
+
+Status LoadModuleInfo(const std::string& path, Baseline* out) {
+    std::vector<std::uint8_t> bytes;
+    bool truncated = false;
+    Status status = ReadFile(path, &bytes, 512ull << 20, &truncated);
+    if (!status.ok) {
+        return status;
+    }
+    if (truncated) {
+        return Status::Fail("module-info " + path + " is larger than 512MiB");
+    }
+    std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    ModuleInfoParser parser(text);
+    status = parser.Parse(out);
+    if (!status.ok) {
+        return Status::Fail(status.message + " in " + path);
+    }
+    return Status::Ok();
+}
+
+void NoteFiltered(Evidence* ev, const std::string& path, const Baseline& baseline) {
+    std::string note = "warning: filtered by baseline: " + path;
+    auto it = baseline.modules.find(path);
+    if (it != baseline.modules.end() && !it->second.empty()) {
+        note += " (";
+        bool first = true;
+        for (const std::string& module : it->second) {
+            if (!first) {
+                note += ", ";
+            }
+            first = false;
+            note += module;
+        }
+        note += ")";
+    }
+    ev->notes.push_back(std::move(note));
 }
 
 // Android installs every 32-bit ABI in lib/ and every 64-bit ABI in lib64/.
@@ -640,9 +1056,16 @@ int Run(const Request& request, std::string* error) {
         }
     }
 
-    std::set<std::string> baseline;
+    Baseline baseline;
     if (!request.baseline_file.empty()) {
         status = LoadBaseline(request.baseline_file, &baseline);
+        if (!status.ok) {
+            *error = status.message;
+            return 1;
+        }
+    }
+    if (!request.module_info.empty()) {
+        status = LoadModuleInfo(request.module_info, &baseline);
         if (!status.ok) {
             *error = status.message;
             return 1;
@@ -827,7 +1250,8 @@ int Run(const Request& request, std::string* error) {
             continue;
         }
         bool differs = why.count("content") != 0;
-        if (baseline.count(path) && !differs) {
+        if (baseline.paths.count(path) && !differs) {
+            NoteFiltered(&ev, path, baseline);
             continue;
         }
         emitted.push_back(path);
