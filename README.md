@@ -56,10 +56,15 @@ on a newer workstation still runs on an Android emulator.
 
 `--partition NAME` replaces the default `vendor` plus `odm`. Repeat it for
 `system`, `system_ext`, `product`, or any other directory that is a partition.
-A partition folded into another is written under its own name. `system/vendor`
-is `vendor`, `system/product` is `product`, `system/system_ext` is
-`system_ext`, and `vendor/odm` is `odm`. The `dlkm` partitions fold the same
-way (`system/vendor/odm` is `odm`, not `vendor/odm`). `lost+found` is skipped. A symlink to the toybox program (`toybox` or
+A partition folded into another is written under its own name, and the root
+is searched the same way. `odm/etc/foo` is opened at `vendor/odm/etc/foo` or
+`system/vendor/odm/etc/foo` when that is where the directory actually is.
+`system/vendor` is `vendor`, `system/product` is `product`, `system/system_ext`
+is `system_ext`, and `vendor/odm` is `odm`. The `dlkm` partitions fold the same
+way (`system/vendor/odm` is `odm`, not `vendor/odm`). A doubled partition image
+(`system/system/vendor`, `vendor/vendor/odm`) is the same fold. `--baseline`
+and `--module-info` rewrite those prefixes before comparing, so
+`vendor/odm/etc/foo` filters `odm/etc/foo`. `lost+found` is skipped. A symlink to the toybox program (`toybox` or
 `toybox_*`, such as `toybox_vendor`) is skipped; the toybox binary itself
 stays. `/proc/mounts` is read, and a filesystem mounted inside the partition
 is not walked. The partition's own mount is still walked. The report names

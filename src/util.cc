@@ -10,6 +10,8 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
+
 #include <cerrno>
 #include <cstring>
 
@@ -234,4 +236,50 @@ std::string CanonicalPartitionPath(std::string path) {
         }
     }
     return path;
+}
+
+std::vector<std::string> FoldStoredPaths(const std::string& canonical) {
+    std::string partition = canonical;
+    std::string rest;
+    auto slash = canonical.find('/');
+    if (slash != std::string::npos) {
+        partition = canonical.substr(0, slash);
+        rest = canonical.substr(slash);
+    }
+    std::vector<std::string> stored;
+    struct Fold {
+        const char* prefix;
+        const char* name;
+    };
+    static const Fold kFolds[] = {
+            {"system/vendor/odm_dlkm", "odm_dlkm"},
+            {"system/vendor/vendor_dlkm", "vendor_dlkm"},
+            {"system/vendor/odm", "odm"},
+            {"vendor/odm_dlkm", "odm_dlkm"},
+            {"vendor/vendor_dlkm", "vendor_dlkm"},
+            {"vendor/odm", "odm"},
+            {"system/system_ext", "system_ext"},
+            {"system/system_dlkm", "system_dlkm"},
+            {"system/product", "product"},
+            {"system/vendor", "vendor"},
+    };
+    for (const Fold& fold : kFolds) {
+        if (partition != fold.name) {
+            continue;
+        }
+        std::string prefix = fold.prefix;
+        stored.push_back(prefix + rest);
+        constexpr std::string_view kSystem = "system/";
+        constexpr std::string_view kVendor = "vendor/";
+        if (StartsWith(prefix, kSystem)) {
+            stored.push_back("system/system/" + prefix.substr(kSystem.size()) + rest);
+        } else if (StartsWith(prefix, kVendor)) {
+            stored.push_back("vendor/vendor/" + prefix.substr(kVendor.size()) + rest);
+        }
+    }
+    // Prefer vendor/odm over system/vendor/odm when both exist.
+    std::sort(stored.begin(), stored.end(), [](const std::string& left, const std::string& right) {
+        return left.size() < right.size();
+    });
+    return stored;
 }

@@ -58,4 +58,8 @@ bool FilesEqual(const std::string& left, const std::string& right);
 // for the dlkm partitions. A longer fold wins, so system/vendor/odm is odm.
 std::string CanonicalPartitionPath(std::string path);
 
+// Physical paths that canonicalize to this device path. The path itself is
+// not included. odm/etc/foo yields vendor/odm/etc/foo and system/vendor/odm/etc/foo.
+std::vector<std::string> FoldStoredPaths(const std::string& canonical);
+
 #endif

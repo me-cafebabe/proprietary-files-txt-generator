@@ -102,6 +102,41 @@ got=$(gen --root "$fold" --partition system --partition vendor)
 want=$(printf '%s\n' odm/etc/b odm/etc/c product/etc/a system/bin/sh vendor/bin/a)
 check fold "$want" "$got"
 
+printf '%s\n' 'system/vendor/odm/etc/b' 'vendor/odm/etc/c' > "$TMP/fold-baseline.txt"
+got=$(gen --root "$fold" --partition system --partition vendor --baseline "$TMP/fold-baseline.txt" \
+    --report "$TMP/fold-baseline.report")
+want=$(printf '%s\n' product/etc/a system/bin/sh vendor/bin/a)
+check fold-baseline "$want" "$got"
+if ! grep -q 'warning: filtered by baseline: odm/etc/b$' "$TMP/fold-baseline.report" ||
+    ! grep -q 'warning: filtered by baseline: odm/etc/c$' "$TMP/fold-baseline.report"; then
+    echo "FAIL fold-baseline-warning" >&2
+    fail=1
+else
+    echo "ok  fold-baseline-warning"
+fi
+
+got=$(gen --root "$fold" --partition odm --report "$TMP/fold-odm.report")
+want=$(printf '%s\n' odm/etc/c)
+check fold-locate-odm "$want" "$got"
+if ! grep -q 'partition odm at .*/vendor/odm$' "$TMP/fold-odm.report"; then
+    echo "FAIL fold-locate-odm-report" >&2
+    cat "$TMP/fold-odm.report" >&2
+    fail=1
+else
+    echo "ok  fold-locate-odm-report"
+fi
+
+got=$(gen --root "$fold" --partition product --report "$TMP/fold-product.report")
+want=$(printf '%s\n' product/etc/a)
+check fold-locate-product "$want" "$got"
+if ! grep -q 'partition product at .*/system/product$' "$TMP/fold-product.report"; then
+    echo "FAIL fold-locate-product-report" >&2
+    cat "$TMP/fold-product.report" >&2
+    fail=1
+else
+    echo "ok  fold-locate-product-report"
+fi
+
 # A system-as-root image stores /system at system/system.
 img=$TMP/images
 mkdir -p "$img/system/system/bin" "$img/vendor/vendor/bin"

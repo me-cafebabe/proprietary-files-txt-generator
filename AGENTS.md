@@ -56,7 +56,10 @@ The output prefix is the partition name, not the host directory. Files under
 rewritten to that partition: `system/vendor` to `vendor`, `system/product` to
 `product`, `system/system_ext` to `system_ext`, `vendor/odm` to `odm`, and the
 `dlkm` folds the same way (`system/vendor/odm` is `odm`). These are the
-`TARGET_COPY_OUT_*` values. The longer prefix wins.
+`TARGET_COPY_OUT_*` values. The longer prefix wins. `Root::HostPath` tries
+those stored paths when the canonical path is not a real directory, so
+`Locate` finds `odm` at `vendor/odm`. Baseline lines are rewritten with the
+same function before they are compared.
 
 When two selected partitions share a host directory (odm's directory is
 `vendor/odm`), the walk of the parent skips that directory so the files are

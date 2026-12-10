@@ -223,7 +223,25 @@ std::optional<std::string> HostPathLimited(const Root& root, std::string_view de
 }  // namespace
 
 std::optional<std::string> Root::HostPath(std::string_view device_path) const {
-    return HostPathLimited(*this, device_path, 0);
+    if (auto direct = HostPathLimited(*this, device_path, 0)) {
+        return direct;
+    }
+    // odm/etc/foo is vendor/odm/etc/foo or system/vendor/odm/etc/foo when that
+    // partition is folded into its base. The same table as the output rewrite.
+    std::string path(device_path);
+    while (!path.empty() && path.front() == '/') {
+        path.erase(path.begin());
+    }
+    std::string canonical = CanonicalPartitionPath(path);
+    for (const std::string& stored : FoldStoredPaths(canonical)) {
+        if (stored == path) {
+            continue;
+        }
+        if (auto found = HostPathLimited(*this, stored, 0)) {
+            return found;
+        }
+    }
+    return std::nullopt;
 }
 
 bool Root::Exists(std::string_view device_path) const {
