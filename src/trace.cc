@@ -971,7 +971,8 @@ Status ParseEntry(const std::string& text, Entry* out) {
     }
     out->kind = text.substr(0, colon);
     out->value = text.substr(colon + 1);
-    if (out->kind != "path" && out->kind != "service" && out->kind != "pid" && out->kind != "comm") {
+    if (out->kind != "path" && out->kind != "rc" && out->kind != "service" && out->kind != "pid" &&
+        out->kind != "comm") {
         return Status::Fail("unknown entry kind " + out->kind);
     }
     return Status::Ok();
@@ -1169,21 +1170,39 @@ int Run(const Request& request, std::string* error) {
         }
     }
 
+    std::vector<std::string> service_filters;
+    std::vector<std::string> rc_paths;
+    for (const Entry& entry : entries) {
+        if (entry.kind == "service") {
+            service_filters.push_back(entry.value);
+        } else if (entry.kind == "rc") {
+            std::string path = entry.value;
+            while (!path.empty() && path.front() == '/') {
+                path.erase(path.begin());
+            }
+            if (path.empty()) {
+                *error = "rc path is empty";
+                return 2;
+            }
+            rc_paths.push_back(path);
+        }
+    }
+
     RcImage image;
-    if (Has(mechanisms, "rc") || request.entries_from_rc) {
-        status = LoadInit(root, request.sdk, &image);
+    // The init scan stays one directory deep and does not expand ${property}.
+    // A named rc is how a file outside that scan, such as etc/init/hw/, gets in.
+    const bool scan_init = Has(mechanisms, "rc") || request.entries_from_rc;
+    if (scan_init || !rc_paths.empty()) {
+        if (scan_init) {
+            status = LoadInit(root, request.sdk, rc_paths, &image);
+        } else {
+            status = LoadNamedRc(root, rc_paths, &image);
+        }
         if (!status.ok) {
             *error = status.message;
             return 1;
         }
         ev.notes.insert(ev.notes.end(), image.notes.begin(), image.notes.end());
-    }
-
-    std::vector<std::string> service_filters;
-    for (const Entry& entry : entries) {
-        if (entry.kind == "service") {
-            service_filters.push_back(entry.value);
-        }
     }
     std::vector<std::string> seeds;
     auto take_named = [&](const std::string& path) {
@@ -1206,7 +1225,7 @@ int Run(const Request& request, std::string* error) {
             take_named(file);
         }
     };
-    if (Has(mechanisms, "rc") || request.entries_from_rc) {
+    if (scan_init || !rc_paths.empty()) {
         if (service_filters.empty()) {
             for (const auto& item : image.services) {
                 if (!item.second.empty()) {

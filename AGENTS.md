@@ -101,7 +101,12 @@ a workstation the exec fails; say so and do not invent a closure. `proc` reads
 
 `rc` follows init: line continuation, quotes, one-level directory imports, the
 first service of a given name, APEX rc version at most `--sdk`. `disabled` is
-not a reason to drop a binary. A `${...}` path is unresolved.
+not a reason to drop a binary. A `${...}` path is unresolved. The `etc/init`
+scan is one directory level and does not expand `${ro.hardware}`, so
+`etc/init/hw/init.<hardware>.rc` is reached only when some parsed file imports
+it by a literal path, or the user passes `--entry rc:PATH`. That entry follows
+imports. With `--mechanism rc` or `--entries-from rc` it is added to the init
+scan; otherwise it is the only rc input. A missing named file is `rc not found`.
 
 Names that are built at runtime, and firmware that no file names, stay off the
 reached set. They remain on the default file list. That is intentional.

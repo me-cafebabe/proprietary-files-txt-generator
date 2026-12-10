@@ -26,7 +26,7 @@ void Usage(std::ostream& out) {
            "  --baseline-root PATH     tree compared by --mechanism content\n"
            "  --write-baseline         write the walked path list and exit\n"
            "  --mechanism NAME         filelist, content, rc, static, ldd, or proc; repeats\n"
-           "  --entry SPEC             path:REL, service:NAME, pid:N, or comm:NAME; repeats\n"
+           "  --entry SPEC             path:REL, rc:REL, service:NAME, pid:N, or comm:NAME; repeats\n"
            "  --entries-from NAME      rc or elf; repeats\n"
            "  --sdk N                  highest APEX rc version to read (default: all)\n"
            "  --only-reached           drop paths no selected tracer can account for\n"

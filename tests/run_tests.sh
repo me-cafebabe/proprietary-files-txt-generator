@@ -199,6 +199,49 @@ got=$(gen --root "$tree" --mechanism rc --only-reached --entries-from rc --repor
 want=$(printf '%s\n' vendor/bin/extra vendor/bin/foo vendor/etc/keep.cfg)
 check rc "$want" "$got"
 
+# etc/init/hw is outside the one-level scan. A named rc is parsed, and so is
+# an import it names with a literal path.
+mkdir -p "$tree/vendor/etc/init/hw"
+echo qcom > "$tree/vendor/bin/qcom"
+echo target > "$tree/vendor/bin/target"
+cat > "$tree/vendor/etc/init/hw/init.qcom.rc" <<'EOF'
+import /vendor/etc/init/hw/init.target.rc
+import /vendor/etc/init/hw/init.missing.rc
+service vendor.qcom /vendor/bin/qcom
+EOF
+echo 'service vendor.target /vendor/bin/target' > "$tree/vendor/etc/init/hw/init.target.rc"
+
+got=$(gen --root "$tree" --mechanism rc --only-reached --entries-from rc)
+check rc-skips-hw "$want" "$got"
+
+got=$(gen --root "$tree" --mechanism rc --only-reached \
+    --entry rc:/vendor/etc/init/hw/init.qcom.rc --report "$TMP/rc-named.txt")
+want=$(printf '%s\n' vendor/bin/extra vendor/bin/foo vendor/bin/qcom vendor/bin/target \
+    vendor/etc/keep.cfg)
+check rc-named "$want" "$got"
+if ! grep -q 'unresolved import vendor/etc/init/hw/init.missing.rc' "$TMP/rc-named.txt"; then
+    echo "FAIL rc-named-import" >&2
+    fail=1
+else
+    echo "ok  rc-named-import"
+fi
+
+got=$(gen --root "$tree" --mechanism static --only-reached \
+    --entry rc:vendor/etc/init/hw/init.qcom.rc)
+want=$(printf '%s\n' vendor/bin/qcom vendor/bin/target)
+check rc-named-only "$want" "$got"
+
+got=$(gen --root "$tree" --mechanism rc --only-reached \
+    --entry rc:vendor/etc/init/no-such.rc --report "$TMP/rc-missing.txt")
+want=$(printf '%s\n' vendor/bin/extra vendor/bin/foo vendor/etc/keep.cfg)
+check rc-missing-keeps-scan "$want" "$got"
+if ! grep -q 'rc not found: vendor/etc/init/no-such.rc' "$TMP/rc-missing.txt"; then
+    echo "FAIL rc-missing-note" >&2
+    fail=1
+else
+    echo "ok  rc-missing-note"
+fi
+
 got=$(gen --root "$tree" --mechanism static --only-reached \
     --entry path:vendor/bin/foo --report "$TMP/static.txt")
 want=$(printf '%s\n' vendor/bin/foo vendor/etc/keep.cfg vendor/lib64/libneeded.so)
@@ -249,8 +292,12 @@ want=$(printf '%s\n' \
     vendor/bin/extra \
     vendor/bin/foo \
     vendor/bin/foo32 \
+    vendor/bin/qcom \
+    vendor/bin/target \
     vendor/etc/init/extra.rc \
     vendor/etc/init/foo.rc \
+    vendor/etc/init/hw/init.qcom.rc \
+    vendor/etc/init/hw/init.target.rc \
     vendor/etc/keep.cfg \
     vendor/lib/libonly.so \
     vendor/lib64/libneeded.so \
@@ -285,8 +332,12 @@ want=$(printf '%s\n' \
     vendor/bin/extra \
     vendor/bin/foo \
     vendor/bin/foo32 \
+    vendor/bin/qcom \
+    vendor/bin/target \
     vendor/etc/init/extra.rc \
     vendor/etc/init/foo.rc \
+    vendor/etc/init/hw/init.qcom.rc \
+    vendor/etc/init/hw/init.target.rc \
     vendor/etc/keep.cfg \
     vendor/etc/unused.txt \
     vendor/lib/libonly.so \

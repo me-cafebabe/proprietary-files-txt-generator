@@ -128,9 +128,10 @@ mechanisms are unioned: adding one does not drop files found by another.
 `static`, `ldd`, and `proc` need a starting point: `--entry`, or
 `--entries-from rc`, or `--entries-from elf`.
 
-`--entry path:vendor/bin/foo` starts at that file. `service:name` limits `rc` to
-that service (init's first definition; a later duplicate is reported, not
-used). `pid:N` and `comm:name` are for `proc`. `comm` also matches the executable
+`--entry path:vendor/bin/foo` starts at that file. `rc:vendor/etc/init/hw/init.qcom.rc`
+parses that file and the imports it names. A leading `/` is ignored. `service:name`
+limits `rc` to that service (init's first definition; a later duplicate is reported,
+not used). `pid:N` and `comm:name` are for `proc`. `comm` also matches the executable
 name, because the kernel keeps only 15 bytes in `/proc/pid/comm`.
 `--entries-from rc` starts from
 every service init would load. `--entries-from elf` starts from every ELF under
@@ -138,7 +139,13 @@ the selected partitions.
 
 `rc` reads `/system/etc/init/hw/init.rc`, each `/{system,system_ext,vendor,odm,product}/etc/init/*.rc`,
 and the highest APEX `etc/*.N.rc` whose `N` is at most `--sdk`. A directory
-import is one level. `${property}` paths are reported and not expanded.
+import is one level. `${property}` paths are reported and not expanded, so
+`init.${ro.hardware}.rc` is not opened unless `--entry rc:` names the file.
+The `etc/init` scan is one level, so `etc/init/hw/*.rc` is not opened either
+unless a parsed file imports it or `--entry rc:` names it. With `--mechanism rc`
+or `--entries-from rc`, a named file is added to that scan. Without either, the
+named file and its imports are the only rc input, which is enough to seed
+`static`, `ldd`, or `proc`. A missing named file is `rc not found`.
 `disabled` does not drop a binary.
 
 `static` resolves a library only for the Android ABI that names it. arm and x86

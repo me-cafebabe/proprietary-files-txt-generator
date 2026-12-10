@@ -229,6 +229,67 @@ int RcVersion(std::string_view name) {
     return value;
 }
 
+// optional_until: earlier queue entries may be absent (the init scan).
+// named: a path the user asked for. Missing named paths are "rc not found";
+// missing imports are "unresolved import".
+Status FollowRc(const Root& root, std::vector<std::string> queue, std::size_t optional_until,
+                const std::set<std::string>& named, RcImage* out) {
+    std::set<std::string> seen;
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+        const std::string path = queue[i];
+        if (!seen.insert(path).second) {
+            continue;
+        }
+        if (HasProperty(path)) {
+            out->notes.push_back("unresolved import " + path);
+            continue;
+        }
+        auto host = root.HostPath(path);
+        if (!host) {
+            if (named.count(path) != 0) {
+                out->notes.push_back("rc not found: " + path);
+            } else if (i >= optional_until) {
+                out->notes.push_back("unresolved import " + path);
+            }
+            continue;
+        }
+        struct stat st;
+        bool present = false;
+        Status status = LstatPath(*host, &st, &present);
+        if (!status.ok) {
+            return status;
+        }
+        if (present && IsDirectory(st) && !IsSymlink(st)) {
+            std::vector<std::string> names;
+            ListRcInDir(*host, &names);
+            for (const std::string& name : names) {
+                queue.push_back(JoinPath(path, name));
+            }
+            continue;
+        }
+        RcFile file;
+        status = ParseRc(root, path, &file);
+        if (!status.ok) {
+            return status;
+        }
+        out->notes.insert(out->notes.end(), file.notes.begin(), file.notes.end());
+        for (const Service& service : file.services) {
+            out->services[service.name].push_back(service);
+        }
+        out->execs.insert(out->execs.end(), file.execs.begin(), file.execs.end());
+        for (const std::string& imported : file.imports) {
+            queue.push_back(imported);
+        }
+    }
+    for (const auto& item : out->services) {
+        if (item.second.size() > 1) {
+            out->notes.push_back("duplicate service " + item.first + " (" +
+                                 std::to_string(item.second.size()) + " definitions; init keeps the first)");
+        }
+    }
+    return Status::Ok();
+}
+
 }  // namespace
 
 Status ParseRc(const Root& root, std::string_view device_path, RcFile* out) {
@@ -264,7 +325,7 @@ Status ParseRc(const Root& root, std::string_view device_path, RcFile* out) {
     return status;
 }
 
-Status LoadInit(const Root& root, int sdk, RcImage* out) {
+Status LoadInit(const Root& root, int sdk, const std::vector<std::string>& extra, RcImage* out) {
     std::vector<std::string> queue;
     queue.push_back("system/etc/init/hw/init.rc");
     static const char* kPartitions[] = {"system", "system_ext", "vendor", "odm", "product"};
@@ -325,59 +386,13 @@ Status LoadInit(const Root& root, int sdk, RcImage* out) {
         }
     }
 
-    std::set<std::string> seen;
-    // Paths queued by an import are required. Paths from the initial scan are
-    // present only on the partitions this root actually has.
+    // Paths from the scan may be absent. Paths after that, and imports, may not.
     std::size_t scanned = queue.size();
-    for (std::size_t i = 0; i < queue.size(); ++i) {
-        const std::string path = queue[i];
-        if (!seen.insert(path).second) {
-            continue;
-        }
-        if (HasProperty(path)) {
-            out->notes.push_back("unresolved import " + path);
-            continue;
-        }
-        auto host = root.HostPath(path);
-        if (!host) {
-            if (i >= scanned) {
-                out->notes.push_back("unresolved import " + path);
-            }
-            continue;
-        }
-        struct stat st;
-        bool present = false;
-        Status status = LstatPath(*host, &st, &present);
-        if (!status.ok) {
-            return status;
-        }
-        if (present && IsDirectory(st) && !IsSymlink(st)) {
-            std::vector<std::string> names;
-            ListRcInDir(*host, &names);
-            for (const std::string& name : names) {
-                queue.push_back(JoinPath(path, name));
-            }
-            continue;
-        }
-        RcFile file;
-        status = ParseRc(root, path, &file);
-        if (!status.ok) {
-            return status;
-        }
-        out->notes.insert(out->notes.end(), file.notes.begin(), file.notes.end());
-        for (const Service& service : file.services) {
-            out->services[service.name].push_back(service);
-        }
-        out->execs.insert(out->execs.end(), file.execs.begin(), file.execs.end());
-        for (const std::string& imported : file.imports) {
-            queue.push_back(imported);
-        }
-    }
-    for (const auto& item : out->services) {
-        if (item.second.size() > 1) {
-            out->notes.push_back("duplicate service " + item.first + " (" +
-                                 std::to_string(item.second.size()) + " definitions; init keeps the first)");
-        }
-    }
-    return Status::Ok();
+    std::set<std::string> named(extra.begin(), extra.end());
+    queue.insert(queue.end(), extra.begin(), extra.end());
+    return FollowRc(root, std::move(queue), scanned, named, out);
+}
+
+Status LoadNamedRc(const Root& root, const std::vector<std::string>& paths, RcImage* out) {
+    return FollowRc(root, paths, 0, std::set<std::string>(paths.begin(), paths.end()), out);
 }

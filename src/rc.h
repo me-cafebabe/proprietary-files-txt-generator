@@ -42,6 +42,12 @@ Status ParseRc(const Root& root, std::string_view device_path, RcFile* out);
 
 // Files init loads: /system/etc/init/hw/init.rc, then /{partition}/etc/init/*.rc,
 // then the highest APEX rc whose version does not exceed sdk. Imports are followed.
-Status LoadInit(const Root& root, int sdk, RcImage* out);
+// extra is parsed too. The scan is one directory level and does not expand
+// ${property}, so a hardware rc under etc/init/hw/ is reached only this way.
+// A missing extra path is noted as "rc not found".
+Status LoadInit(const Root& root, int sdk, const std::vector<std::string>& extra, RcImage* out);
+
+// The same import following, without the init scan.
+Status LoadNamedRc(const Root& root, const std::vector<std::string>& paths, RcImage* out);
 
 #endif
