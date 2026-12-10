@@ -56,7 +56,10 @@ on a newer workstation still runs on an Android emulator.
 
 `--partition NAME` replaces the default `vendor` plus `odm`. Repeat it for
 `system`, `system_ext`, `product`, or any other directory that is a partition.
-`lost+found` is skipped. A symlink to the toybox program (`toybox` or
+A partition folded into another is written under its own name. `system/vendor`
+is `vendor`, `system/product` is `product`, `system/system_ext` is
+`system_ext`, and `vendor/odm` is `odm`. The `dlkm` partitions fold the same
+way (`system/vendor/odm` is `odm`, not `vendor/odm`). `lost+found` is skipped. A symlink to the toybox program (`toybox` or
 `toybox_*`, such as `toybox_vendor`) is skipped; the toybox binary itself
 stays. `/proc/mounts` is read, and a filesystem mounted inside the partition
 is not walked. The partition's own mount is still walked. The report names

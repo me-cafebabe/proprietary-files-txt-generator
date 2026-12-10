@@ -75,6 +75,7 @@ void AddBaselinePath(Baseline* out, std::string path, const std::string& module)
     if (path.empty()) {
         return;
     }
+    path = CanonicalPartitionPath(std::move(path));
     out->paths.insert(path);
     if (!module.empty()) {
         out->modules[path].insert(module);
@@ -1047,6 +1048,11 @@ int Run(const Request& request, std::string* error) {
             }
             out = &file;
         }
+        for (std::string& path : listed) {
+            path = CanonicalPartitionPath(std::move(path));
+        }
+        std::sort(listed.begin(), listed.end());
+        listed.erase(std::unique(listed.begin(), listed.end()), listed.end());
         WriteLines(*out, listed);
         return 0;
     }
@@ -1234,26 +1240,47 @@ int Run(const Request& request, std::string* error) {
             partition_hosts.push_back(partition.host_dir);
         }
     }
-    std::vector<std::string> emitted;
-    std::vector<std::string> unreached;
+    struct Canon {
+        std::set<std::string> why;
+        bool reached = false;
+        bool filelist = false;
+        bool differs = false;
+    };
+    std::map<std::string, Canon> grouped;
     for (const std::string& path : ev.paths) {
         if (!UnderPartition(path, partitions) || PointsAtToybox(root, path) ||
             OnInnerMount(root, path, partition_hosts, mounts)) {
             continue;
         }
         const std::set<std::string>& why = ev.why[path];
-        bool reached = why.count("rc") || why.count("static") || why.count("ldd") || why.count("proc");
-        if (request.only_reached && !reached) {
-            if (why.count("filelist")) {
+        Canon& canon = grouped[CanonicalPartitionPath(path)];
+        canon.why.insert(why.begin(), why.end());
+        if (why.count("filelist")) {
+            canon.filelist = true;
+        }
+        if (why.count("rc") || why.count("static") || why.count("ldd") || why.count("proc")) {
+            canon.reached = true;
+        }
+        if (why.count("content")) {
+            canon.differs = true;
+        }
+    }
+    std::vector<std::string> emitted;
+    std::vector<std::string> unreached;
+    for (const auto& item : grouped) {
+        const std::string& path = item.first;
+        const Canon& canon = item.second;
+        if (request.only_reached && !canon.reached) {
+            if (canon.filelist) {
                 unreached.push_back(path);
             }
             continue;
         }
-        bool differs = why.count("content") != 0;
-        if (baseline.paths.count(path) && !differs) {
+        if (baseline.paths.count(path) && !canon.differs) {
             NoteFiltered(&ev, path, baseline);
             continue;
         }
+        ev.why[path] = canon.why;
         emitted.push_back(path);
     }
     if (request.only_reached && Has(mechanisms, "filelist")) {

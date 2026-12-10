@@ -52,4 +52,10 @@ Status ReadFile(const std::string& path, std::vector<std::uint8_t>* out, std::ui
 
 bool FilesEqual(const std::string& left, const std::string& right);
 
+// Rewrite a folded partition prefix to the partition name. The allowed folds
+// are the TARGET_COPY_OUT_* values: system/vendor is vendor, system/product is
+// product, system/system_ext is system_ext, vendor/odm is odm, and the same
+// for the dlkm partitions. A longer fold wins, so system/vendor/odm is odm.
+std::string CanonicalPartitionPath(std::string path);
+
 #endif

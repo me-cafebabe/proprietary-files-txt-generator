@@ -87,8 +87,20 @@ else
 fi
 
 got=$(gen --root "$sib" --write-baseline --partition system)
-want=$(printf '%s\n' system/bin/sh system/vendor)
+want=$(printf '%s\n' system/bin/sh vendor)
 check sibling-system "$want" "$got"
+
+fold=$TMP/fold
+mkdir -p "$fold/system/bin" "$fold/system/product/etc" "$fold/system/vendor/odm/etc" \
+    "$fold/vendor/odm/etc" "$fold/vendor/bin"
+echo sh > "$fold/system/bin/sh"
+echo product > "$fold/system/product/etc/a"
+echo from-system > "$fold/system/vendor/odm/etc/b"
+echo from-vendor > "$fold/vendor/odm/etc/c"
+echo vendor > "$fold/vendor/bin/a"
+got=$(gen --root "$fold" --partition system --partition vendor)
+want=$(printf '%s\n' odm/etc/b odm/etc/c product/etc/a system/bin/sh vendor/bin/a)
+check fold "$want" "$got"
 
 # A system-as-root image stores /system at system/system.
 img=$TMP/images

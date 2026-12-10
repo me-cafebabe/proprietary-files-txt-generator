@@ -205,3 +205,33 @@ bool FilesEqual(const std::string& left, const std::string& right) {
     close(fd_right);
     return equal;
 }
+
+std::string CanonicalPartitionPath(std::string path) {
+    // Longest prefix first. system/vendor/odm must win over system/vendor.
+    struct Fold {
+        const char* prefix;
+        const char* name;
+    };
+    static const Fold kFolds[] = {
+            {"system/vendor/odm_dlkm", "odm_dlkm"},
+            {"system/vendor/vendor_dlkm", "vendor_dlkm"},
+            {"system/vendor/odm", "odm"},
+            {"vendor/odm_dlkm", "odm_dlkm"},
+            {"vendor/vendor_dlkm", "vendor_dlkm"},
+            {"vendor/odm", "odm"},
+            {"system/system_ext", "system_ext"},
+            {"system/system_dlkm", "system_dlkm"},
+            {"system/product", "product"},
+            {"system/vendor", "vendor"},
+    };
+    for (const Fold& fold : kFolds) {
+        std::string_view prefix = fold.prefix;
+        if (path == prefix) {
+            return fold.name;
+        }
+        if (StartsWith(path, std::string(prefix) + "/")) {
+            return std::string(fold.name) + path.substr(prefix.size());
+        }
+    }
+    return path;
+}

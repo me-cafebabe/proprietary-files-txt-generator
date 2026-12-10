@@ -52,7 +52,11 @@ inside the root (some dumps store host-absolute links). Any other absolute
 target leaves the root and is dangling.
 
 The output prefix is the partition name, not the host directory. Files under
-`vendor/vendor/bin` are listed as `vendor/bin/...`.
+`vendor/vendor/bin` are listed as `vendor/bin/...`. A folded copy-out path is
+rewritten to that partition: `system/vendor` to `vendor`, `system/product` to
+`product`, `system/system_ext` to `system_ext`, `vendor/odm` to `odm`, and the
+`dlkm` folds the same way (`system/vendor/odm` is `odm`). These are the
+`TARGET_COPY_OUT_*` values. The longer prefix wins.
 
 When two selected partitions share a host directory (odm's directory is
 `vendor/odm`), the walk of the parent skips that directory so the files are
