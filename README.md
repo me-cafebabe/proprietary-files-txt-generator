@@ -85,12 +85,20 @@ not only the modules this product installs, so a filtered path is one that can
 be built from source. The warning names the module. Host, data, and test
 installs are ignored.
 
+The file to pass is the merged one, `out/target/product/<product>/module-info.json`.
+`m module-info` writes it. Soong also writes
+`out/soong/module-info-<product>.json`; that copy has no Make modules.
+
 ```sh
 proprietary-files-txt-generator --write-baseline --root <product-out> \
     --partition system --partition system_ext --partition product \
     --partition vendor --partition odm -o aosp.txt
 
 proprietary-files-txt-generator --root <device-dump> --baseline aosp.txt \
+    -o proprietary-files.txt
+
+proprietary-files-txt-generator --root <device-dump> \
+    --module-info out/target/product/<product>/module-info.json \
     -o proprietary-files.txt
 ```
 
