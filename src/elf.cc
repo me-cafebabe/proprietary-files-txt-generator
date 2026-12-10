@@ -15,6 +15,7 @@ namespace {
 
 constexpr std::uint32_t kPtLoad = 1;
 constexpr std::uint32_t kPtDynamic = 2;
+constexpr std::uint32_t kPtInterp = 3;
 constexpr std::int64_t kDtNull = 0;
 constexpr std::int64_t kDtNeeded = 1;
 constexpr std::int64_t kDtStrtab = 5;
@@ -186,6 +187,9 @@ Status InspectElf(const std::string& host_path, std::uint64_t string_scan_limit,
             dyn_off = offset;
             dyn_size = filesz;
             have_dyn = true;
+        } else if (type == kPtInterp && filesz > 0 && filesz < 4096 &&
+                   InRange(offset, filesz, bytes.size())) {
+            out->interp = CStringAt(bytes, offset);
         }
     }
     CollectPathStrings(bytes, string_scan_limit, &out->path_strings);

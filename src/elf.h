@@ -22,6 +22,8 @@ struct ElfInfo {
     int elf_class = 0;
     int machine = 0;
     std::string soname;
+    // PT_INTERP, when the file has one. Absolute, as stored in the ELF.
+    std::string interp;
     std::vector<std::string> needed;
     std::vector<std::string> runpaths;
     // Absolute path-shaped strings from the file. The caller decides which exist.

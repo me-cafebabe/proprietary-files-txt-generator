@@ -77,9 +77,12 @@ vendor image often ships the unused bitness, and a DSP ELF is not an Android
 userspace ABI. An absolute string is kept only when that path exists in the
 root.
 
-`ldd` is `exec` of the file with `LD_TRACE_LOADED_OBJECTS=1`. It is not the host
-`ldd` and not `readelf`. On a workstation the exec fails; say so and do not
-invent a closure. `proc` reads `proc/` under the root only.
+`ldd` is `<PT_INTERP> --list <file>`. Current bionic ignores
+`LD_TRACE_LOADED_OBJECTS` and would run the program, so do not exec the file
+itself. A shared object has no `PT_INTERP`; use a `linker` or `linker64` under
+`system/bin` (one directory level down included) whose `e_machine` matches. On
+a workstation the exec fails; say so and do not invent a closure. `proc` reads
+`proc/` under the root only.
 
 `rc` follows init: line continuation, quotes, one-level directory imports, the
 first service of a given name, APEX rc version at most `--sdk`. `disabled` is

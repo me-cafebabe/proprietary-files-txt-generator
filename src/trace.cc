@@ -194,10 +194,22 @@ void StaticClosure(const Root& root, const std::vector<std::string>& partitions,
                 continue;
             }
             std::string device = abs.substr(1);
-            if (root.Exists(device) && UnderPartition(device, partitions)) {
-                Add(ev, device, "static");
-                queue.push_back(device);
+            auto named = root.HostPath(device);
+            if (!named || !UnderPartition(device, partitions)) {
+                continue;
             }
+            struct stat named_st;
+            bool named_present = false;
+            if (!LstatPath(*named, &named_st, &named_present).ok || !named_present) {
+                continue;
+            }
+            // A directory is not a proprietary file. Its children are reached
+            // only when something names those children.
+            if (IsDirectory(named_st) && !IsSymlink(named_st)) {
+                continue;
+            }
+            Add(ev, device, "static");
+            queue.push_back(device);
         }
         auto libdir = AndroidLibDir(info.elf_class, info.machine);
         if (!libdir && !info.needed.empty()) {
@@ -219,7 +231,79 @@ void StaticClosure(const Root& root, const std::vector<std::string>& partitions,
     }
 }
 
-Status TraceLoaded(const std::string& host_path, std::vector<std::string>* paths, std::string* note) {
+// Current bionic does not trace when LD_TRACE_LOADED_OBJECTS is set. That
+// variable is ignored and the program runs. ldd is `linker --list`.
+std::optional<std::string> LinkerFor(const Root& root, const ElfInfo& info) {
+    if (!info.interp.empty()) {
+        std::string device = info.interp;
+        while (!device.empty() && device.front() == '/') {
+            device.erase(device.begin());
+        }
+        if (root.Exists(device)) {
+            return device;
+        }
+    }
+    std::vector<std::string> candidates = {
+            "system/bin/linker64",
+            "system/bin/linker",
+            "system/bin/bootstrap/linker64",
+            "system/bin/bootstrap/linker",
+            "apex/com.android.runtime/bin/linker64",
+            "apex/com.android.runtime/bin/linker",
+    };
+    auto bin = root.HostPath("system/bin");
+    if (bin) {
+        DIR* dir = opendir(bin->c_str());
+        if (dir != nullptr) {
+            while (dirent* ent = readdir(dir)) {
+                std::string name = ent->d_name;
+                if (name == "." || name == "..") {
+                    continue;
+                }
+                candidates.push_back("system/bin/" + name + "/linker64");
+                candidates.push_back("system/bin/" + name + "/linker");
+            }
+            closedir(dir);
+        }
+    }
+    for (const std::string& candidate : candidates) {
+        auto host = root.HostPath(candidate);
+        if (!host) {
+            continue;
+        }
+        ElfInfo linker;
+        if (!InspectElf(*host, 64, &linker).ok || !linker.is_elf) {
+            continue;
+        }
+        if (linker.machine == info.machine && linker.elf_class == info.elf_class) {
+            return candidate;
+        }
+    }
+    return std::nullopt;
+}
+
+Status TraceLoaded(const Root& root, const std::string& device_path, const std::string& host_path,
+                   std::vector<std::string>* paths, std::string* note) {
+    ElfInfo info;
+    // Program headers, including PT_INTERP, sit just past the ELF header.
+    Status status = InspectElf(host_path, 1 << 20, &info);
+    if (!status.ok) {
+        return status;
+    }
+    if (!info.is_elf) {
+        *note = host_path + " is not an ELF";
+        return Status::Ok();
+    }
+    auto linker_device = LinkerFor(root, info);
+    if (!linker_device) {
+        *note = "no Android linker matches " + device_path;
+        return Status::Ok();
+    }
+    auto linker_host = root.HostPath(*linker_device);
+    if (!linker_host) {
+        *note = "no Android linker matches " + device_path;
+        return Status::Ok();
+    }
     int pipes[2];
     if (pipe(pipes) != 0) {
         return Status::Fail(std::string("pipe: ") + std::strerror(errno));
@@ -235,9 +319,11 @@ Status TraceLoaded(const std::string& host_path, std::vector<std::string>* paths
         dup2(pipes[1], STDERR_FILENO);
         close(pipes[0]);
         close(pipes[1]);
-        setenv("LD_TRACE_LOADED_OBJECTS", "1", 1);
-        char* argv[] = {const_cast<char*>(host_path.c_str()), nullptr};
-        execv(host_path.c_str(), argv);
+        // Never exec the target. A trace that fails open must not become the program.
+        alarm(10);
+        char* argv[] = {const_cast<char*>(linker_host->c_str()), const_cast<char*>("--list"),
+                        const_cast<char*>(host_path.c_str()), nullptr};
+        execv(linker_host->c_str(), argv);
         _exit(127);
     }
     close(pipes[1]);
@@ -257,11 +343,10 @@ Status TraceLoaded(const std::string& host_path, std::vector<std::string>* paths
         text.append(buf, buf + n);
     }
     close(pipes[0]);
-    int status = 0;
-    waitpid(pid, &status, 0);
-    if (!WIFEXITED(status) || WEXITSTATUS(status) == 127) {
-        *note = "this host cannot execute " + host_path +
-                " (ldd needs the Android linker, which a workstation does not run)";
+    int waited = 0;
+    waitpid(pid, &waited, 0);
+    if (!WIFEXITED(waited) || WEXITSTATUS(waited) == 127) {
+        *note = "this host cannot execute " + *linker_host + " --list " + host_path;
         return Status::Ok();
     }
     std::size_t begin = 0;
@@ -367,7 +452,23 @@ std::vector<std::string> PidsForComm(const Root& root, const std::string& comm) 
         }
         std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         text = Trim(text);
-        if (text == comm) {
+        // /proc/pid/comm keeps 15 bytes. The executable name lives in cmdline.
+        bool match = text == comm || (comm.size() > 15 && text == comm.substr(0, 15));
+        if (!match) {
+            auto cmdline = root.HostPath("proc/" + name + "/cmdline");
+            std::vector<std::uint8_t> args;
+            bool args_truncated = false;
+            if (cmdline && ReadFile(*cmdline, &args, 4096, &args_truncated).ok) {
+                std::string argv0(reinterpret_cast<const char*>(args.data()),
+                                  strnlen(reinterpret_cast<const char*>(args.data()), args.size()));
+                auto slash = argv0.rfind('/');
+                if (slash != std::string::npos) {
+                    argv0.erase(0, slash + 1);
+                }
+                match = argv0 == comm;
+            }
+        }
+        if (match) {
             pids.push_back(name);
         }
     }
@@ -661,7 +762,7 @@ int Run(const Request& request, std::string* error) {
             }
             std::vector<std::string> loaded;
             std::string note;
-            status = TraceLoaded(*host, &loaded, &note);
+            status = TraceLoaded(root, path, *host, &loaded, &note);
             if (!status.ok) {
                 *error = status.message;
                 return 1;

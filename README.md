@@ -95,7 +95,9 @@ mechanisms are unioned: adding one does not drop files found by another.
 
 `--entry path:vendor/bin/foo` starts at that file. `service:name` limits `rc` to
 that service (init's first definition; a later duplicate is reported, not
-used). `pid:N` and `comm:name` are for `proc`. `--entries-from rc` starts from
+used). `pid:N` and `comm:name` are for `proc`. `comm` also matches the executable
+name, because the kernel keeps only 15 bytes in `/proc/pid/comm`.
+`--entries-from rc` starts from
 every service init would load. `--entries-from elf` starts from every ELF under
 the selected partitions.
 
@@ -111,9 +113,10 @@ machine, such as a DSP, is not given either directory. `$ORIGIN` is the
 referring file's directory. Big-endian ELF is reported and not decoded. A
 string scan stops at 32MiB; the file is still eligible for the list.
 
-`ldd` executes the file with `LD_TRACE_LOADED_OBJECTS=1`. It does not run the
-host `ldd`. A workstation cannot execute an Android linker, and the report says
-so. On a device, `--root /` can.
+`ldd` runs that file's Android linker as `linker --list`, using `PT_INTERP`
+or a same-machine `linker`/`linker64` under `system/bin`. It does not exec the
+file and it does not run the host `ldd`. A workstation cannot execute an
+Android linker, and the report says so. On a device, `--root /` can.
 
 `proc` reads `proc/` under the root. A dump with no mounted proc is reported,
 not filled in from the host.

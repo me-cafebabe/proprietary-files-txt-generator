@@ -228,7 +228,7 @@ fi
 
 got=$(gen --root "$tree" --mechanism ldd --entry path:vendor/bin/foo --report "$TMP/ldd.txt" \
     --only-reached || true)
-if ! grep -q 'cannot execute' "$TMP/ldd.txt"; then
+if ! grep -q 'no Android linker matches' "$TMP/ldd.txt"; then
     echo "FAIL ldd-host" >&2
     cat "$TMP/ldd.txt" >&2
     fail=1
