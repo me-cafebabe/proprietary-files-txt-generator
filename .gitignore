@@ -1,0 +1,6 @@
+proprietary-files-txt-generator
+proprietary-files-txt-generator.android
+proprietary-files-txt-generator.android-*
+obj/
+obj-android/
+obj-android-*/

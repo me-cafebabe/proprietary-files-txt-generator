@@ -1,0 +1,97 @@
+# AGENTS.md
+
+Agent notes for `proprietary-files-txt-generator`. Human usage is in `README.md`.
+
+## What this tree is
+
+A standalone C++20 program. It does not live in an AOSP tree and must not be
+built with one. `Makefile` uses the system `g++` for the host. `make android`
+builds one static binary per Android ABI: arm, arm64, x86, x86_64, riscv64.
+`make android-arm64` builds one. The compiler is that ABI's system cross g++,
+or the host `g++` when `uname -m` is already that ABI. Do not add a Soong
+rule, a prebuilt Clang from `prebuilts/`, `libbase`, or `libelf`.
+
+Failures return `Status`. The build uses `-fno-exceptions` and `-fno-rtti`, so
+do not throw and do not use `std::filesystem`. Read and walk with POSIX calls.
+
+There is no device, SoC, or vendor filter. A path is a path. Do not special-case
+a camera stack, an audio calibration tree, or a face library.
+
+## Layout
+
+| File | Role |
+| --- | --- |
+| `src/main.cc` | Argument parsing. Exit 2 on usage, otherwise `Run` |
+| `src/root.cc` | Classify `--root` and resolve a device path to a host path |
+| `src/walk.cc` | List regular files and symlinks under one partition |
+| `src/rc.cc` | The init rc subset that names a file |
+| `src/elf.cc` | Little-endian ELF32 and ELF64 dynamic segment, plus path-shaped strings |
+| `src/trace.cc` | Union the selected mechanisms and write the list |
+| `src/util.cc` | Paths, `lstat`, and bounded reads |
+| `tests/run_tests.sh` | Sibling, partition-image, and Android-tree fixtures |
+
+## Roots
+
+`Root::Open` realpaths only the directory the user passed. Children are
+`lstat`'d. `realpath` on a child would follow a link onto the host.
+
+Detection order for a partition `NAME`:
+
+1. `NAME/` when it is a real directory containing a real `bin`, `etc`, `lib`,
+   `lib64`, `app`, `framework`, or `firmware` (a symlink does not count).
+2. `NAME/NAME/` on the same test. This is a system-as-root partition image,
+   where the device's `/system` is `system/system`.
+3. `NAME` as a symlink resolved inside the root. `/odm` -> `/vendor/odm` is the
+   usual chroot case. The target may dangle; report it and do not invent files.
+4. `system/NAME` and `system/system/NAME`, so a partition stored under the
+   system image is still found.
+
+A symlink target is a device path when it is absolute (`/vendor/...`) or
+relative to the link. A target that begins with the root's host path is a path
+inside the root (some dumps store host-absolute links). Any other absolute
+target leaves the root and is dangling.
+
+The output prefix is the partition name, not the host directory. Files under
+`vendor/vendor/bin` are listed as `vendor/bin/...`.
+
+When two selected partitions share a host directory (odm's directory is
+`vendor/odm`), the walk of the parent skips that directory so the files are
+emitted once, under `odm/`.
+
+## Mechanisms
+
+`filelist` is the default and the full set. Other mechanisms add paths. They
+do not remove paths unless `--only-reached` is set, in which case a path must
+carry `rc`, `static`, `ldd`, or `proc`.
+
+`--write-baseline` is the same walk as `filelist` and exits before tracing.
+`--baseline` subtracts paths. A `content` hit (same relative path, different
+bytes, against `--baseline-root`) is kept anyway.
+
+`static` resolves `DT_NEEDED` for one Android ABI. Search the runpath (with
+`$ORIGIN` replaced by the referring file's directory), then that file's own
+directory, then the ABI directory: `lib/` for arm and x86 (e_machine 40 and
+3), `lib64/` for arm64, x86_64, and riscv64 (183, 62, and 243). Do not search
+the other bitness, and do not use either directory for any other e_machine. A
+vendor image often ships the unused bitness, and a DSP ELF is not an Android
+userspace ABI. An absolute string is kept only when that path exists in the
+root.
+
+`ldd` is `exec` of the file with `LD_TRACE_LOADED_OBJECTS=1`. It is not the host
+`ldd` and not `readelf`. On a workstation the exec fails; say so and do not
+invent a closure. `proc` reads `proc/` under the root only.
+
+`rc` follows init: line continuation, quotes, one-level directory imports, the
+first service of a given name, APEX rc version at most `--sdk`. `disabled` is
+not a reason to drop a binary. A `${...}` path is unresolved.
+
+Names that are built at runtime, and firmware that no file names, stay off the
+reached set. They remain on the default file list. That is intentional.
+
+## Tests
+
+`make test` covers the three root layouts, baseline subtraction, content,
+rc continuation, and `DT_NEEDED` for each Android ABI plus a non-Android
+machine. It does not cover a live `ldd` or `proc`; those need an Android root
+of the matching ABI. Extend `tests/run_tests.sh` when changing resolution or
+the list format.

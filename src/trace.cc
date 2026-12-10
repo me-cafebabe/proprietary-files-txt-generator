@@ -1,0 +1,764 @@
+/*
+ *
+ * SPDX-FileCopyrightText: Yumi Yukimura
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ */
+
+#include "trace.h"
+
+#include "elf.h"
+#include "rc.h"
+#include "root.h"
+#include "walk.h"
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <set>
+
+namespace {
+
+constexpr std::uint64_t kStringScan = 32ull << 20;
+
+struct Evidence {
+    std::set<std::string> paths;
+    std::map<std::string, std::set<std::string>> why;
+    std::vector<std::string> notes;
+};
+
+void Add(Evidence* ev, const std::string& path, const char* mechanism) {
+    if (path.empty() || path.find("${") != std::string::npos) {
+        return;
+    }
+    ev->paths.insert(path);
+    ev->why[path].insert(mechanism);
+}
+
+bool Has(const std::vector<std::string>& names, const char* name) {
+    return std::find(names.begin(), names.end(), name) != names.end();
+}
+
+bool UnderPartition(const std::string& path, const std::vector<std::string>& partitions) {
+    for (const std::string& name : partitions) {
+        if (path == name || StartsWith(path, name + "/")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Inside(const std::string& parent, const std::string& child) {
+    return child.size() > parent.size() && child.compare(0, parent.size(), parent) == 0 &&
+           child[parent.size()] == '/';
+}
+
+Status LoadBaseline(const std::string& path, std::set<std::string>* out) {
+    std::ifstream in(path);
+    if (!in) {
+        return Status::Fail("baseline " + path + ": " + std::strerror(errno));
+    }
+    std::string line;
+    while (std::getline(in, line)) {
+        auto hash = line.find('#');
+        if (hash != std::string::npos) {
+            line.resize(hash);
+        }
+        line = Trim(line);
+        if (line.empty()) {
+            continue;
+        }
+        while (!line.empty() && line.front() == '/') {
+            line.erase(line.begin());
+        }
+        out->insert(line);
+    }
+    return Status::Ok();
+}
+
+// Android installs every 32-bit ABI in lib/ and every 64-bit ABI in lib64/.
+// A DSP or other firmware ELF is neither, even when its ELF class matches.
+std::optional<std::string> AndroidLibDir(int elf_class, int machine) {
+    constexpr int kEm386 = 3;
+    constexpr int kEmArm = 40;
+    constexpr int kEmX86_64 = 62;
+    constexpr int kEmAarch64 = 183;
+    constexpr int kEmRiscv = 243;
+    if (elf_class == 1 && (machine == kEm386 || machine == kEmArm)) {
+        return std::string("lib");
+    }
+    if (elf_class == 2 &&
+        (machine == kEmX86_64 || machine == kEmAarch64 || machine == kEmRiscv)) {
+        return std::string("lib64");
+    }
+    return std::nullopt;
+}
+
+std::string ReplaceOrigin(std::string path, const std::string& origin) {
+    const std::string token = "$ORIGIN";
+    std::size_t at = 0;
+    while ((at = path.find(token, at)) != std::string::npos) {
+        path.replace(at, token.size(), origin);
+        at += origin.size();
+    }
+    return path;
+}
+
+std::string DirName(std::string path) {
+    auto slash = path.rfind('/');
+    if (slash == std::string::npos) {
+        return {};
+    }
+    path.resize(slash);
+    return path;
+}
+
+std::optional<std::string> ResolveNeeded(const Root& root, const std::vector<std::string>& partitions,
+                                         const std::string& from,
+                                         const std::optional<std::string>& libdir,
+                                         const std::vector<std::string>& runpaths,
+                                         const std::string& needed) {
+    std::vector<std::string> candidates;
+    if (!needed.empty() && needed.front() == '/') {
+        candidates.push_back(needed.substr(1));
+    } else if (needed.find('/') != std::string::npos) {
+        candidates.push_back(JoinPath(DirName(from), needed));
+    } else {
+        std::string origin = DirName(from);
+        for (const std::string& runpath : runpaths) {
+            std::string dir = ReplaceOrigin(runpath, "/" + origin);
+            if (!dir.empty() && dir.front() == '/') {
+                dir.erase(dir.begin());
+            }
+            candidates.push_back(JoinPath(dir, needed));
+        }
+        candidates.push_back(JoinPath(origin, needed));
+        if (libdir) {
+            for (const std::string& partition : partitions) {
+                candidates.push_back(JoinPath(JoinPath(partition, *libdir), needed));
+            }
+        }
+    }
+    for (const std::string& candidate : candidates) {
+        auto normalized = NormalizePath("/" + candidate);
+        if (!normalized || *normalized == "/") {
+            continue;
+        }
+        std::string device = normalized->substr(1);
+        if (root.Exists(device)) {
+            return device;
+        }
+    }
+    return std::nullopt;
+}
+
+void StaticClosure(const Root& root, const std::vector<std::string>& partitions,
+                   const std::vector<std::string>& seeds, Evidence* ev) {
+    std::set<std::string> seen;
+    std::vector<std::string> queue = seeds;
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+        const std::string path = queue[i];
+        if (!seen.insert(path).second) {
+            continue;
+        }
+        auto host = root.HostPath(path);
+        if (!host) {
+            ev->notes.push_back("missing " + path);
+            continue;
+        }
+        if (UnderPartition(path, partitions)) {
+            Add(ev, path, "static");
+        }
+        ElfInfo info;
+        Status status = InspectElf(*host, kStringScan, &info);
+        if (!status.ok) {
+            ev->notes.push_back(status.message);
+            continue;
+        }
+        if (!info.note.empty()) {
+            ev->notes.push_back(path + ": " + info.note);
+        }
+        if (!info.is_elf || info.elf_class == 0) {
+            continue;
+        }
+        for (const std::string& abs : info.path_strings) {
+            if (abs.empty() || abs.front() != '/') {
+                continue;
+            }
+            std::string device = abs.substr(1);
+            if (root.Exists(device) && UnderPartition(device, partitions)) {
+                Add(ev, device, "static");
+                queue.push_back(device);
+            }
+        }
+        auto libdir = AndroidLibDir(info.elf_class, info.machine);
+        if (!libdir && !info.needed.empty()) {
+            ev->notes.push_back(path + ": ELF machine " + std::to_string(info.machine) +
+                                " is not an Android ABI");
+        }
+        for (const std::string& needed : info.needed) {
+            auto resolved =
+                    ResolveNeeded(root, partitions, path, libdir, info.runpaths, needed);
+            if (!resolved) {
+                // A soname from a non-Android machine has no lib directory to search.
+                if (libdir || needed.find('/') != std::string::npos) {
+                    ev->notes.push_back("unresolved " + needed + " from " + path);
+                }
+                continue;
+            }
+            queue.push_back(*resolved);
+        }
+    }
+}
+
+Status TraceLoaded(const std::string& host_path, std::vector<std::string>* paths, std::string* note) {
+    int pipes[2];
+    if (pipe(pipes) != 0) {
+        return Status::Fail(std::string("pipe: ") + std::strerror(errno));
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipes[0]);
+        close(pipes[1]);
+        return Status::Fail(std::string("fork: ") + std::strerror(errno));
+    }
+    if (pid == 0) {
+        dup2(pipes[1], STDOUT_FILENO);
+        dup2(pipes[1], STDERR_FILENO);
+        close(pipes[0]);
+        close(pipes[1]);
+        setenv("LD_TRACE_LOADED_OBJECTS", "1", 1);
+        char* argv[] = {const_cast<char*>(host_path.c_str()), nullptr};
+        execv(host_path.c_str(), argv);
+        _exit(127);
+    }
+    close(pipes[1]);
+    std::string text;
+    char buf[1024];
+    while (true) {
+        ssize_t n = read(pipes[0], buf, sizeof(buf));
+        if (n == 0) {
+            break;
+        }
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        text.append(buf, buf + n);
+    }
+    close(pipes[0]);
+    int status = 0;
+    waitpid(pid, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) == 127) {
+        *note = "this host cannot execute " + host_path +
+                " (ldd needs the Android linker, which a workstation does not run)";
+        return Status::Ok();
+    }
+    std::size_t begin = 0;
+    while (begin < text.size()) {
+        std::size_t end = text.find('\n', begin);
+        std::string line = text.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+        begin = end == std::string::npos ? text.size() : end + 1;
+        auto arrow = line.find("=>");
+        if (arrow == std::string::npos) {
+            continue;
+        }
+        std::string rest = Trim(line.substr(arrow + 2));
+        auto space = rest.find(' ');
+        if (space != std::string::npos) {
+            rest.resize(space);
+        }
+        if (!rest.empty() && rest.front() == '/') {
+            paths->push_back(rest.substr(1));
+        }
+    }
+    return Status::Ok();
+}
+
+void ReadProc(const Root& root, const std::string& pid, Evidence* ev) {
+    auto maps = root.HostPath("proc/" + pid + "/maps");
+    if (!maps) {
+        ev->notes.push_back("proc/" + pid + "/maps is not in this root");
+        return;
+    }
+    std::vector<std::uint8_t> bytes;
+    bool truncated = false;
+    Status status = ReadFile(*maps, &bytes, 8ull << 20, &truncated);
+    if (!status.ok) {
+        ev->notes.push_back(status.message);
+        return;
+    }
+    std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    std::size_t begin = 0;
+    while (begin < text.size()) {
+        std::size_t end = text.find('\n', begin);
+        std::string line = text.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+        begin = end == std::string::npos ? text.size() : end + 1;
+        auto slash = line.rfind(" /");
+        if (slash == std::string::npos) {
+            continue;
+        }
+        std::string path = line.substr(slash + 2);
+        auto extra = path.find(' ');
+        if (extra != std::string::npos) {
+            path.resize(extra);
+        }
+        if (!path.empty() && path.front() != '[') {
+            Add(ev, path, "proc");
+        }
+    }
+    auto fd_dir = root.HostPath("proc/" + pid + "/fd");
+    if (!fd_dir) {
+        return;
+    }
+    // The walk lists symlink targets. A maps entry is the path the process has
+    // mapped; an fd entry is a file it has open that is not necessarily mapped.
+    DIR* dir = opendir(fd_dir->c_str());
+    if (dir == nullptr) {
+        return;
+    }
+    while (dirent* ent = readdir(dir)) {
+        std::string name = ent->d_name;
+        if (name == "." || name == "..") {
+            continue;
+        }
+        auto target = ReadLink(JoinPath(*fd_dir, name));
+        if (!target || target->empty() || (*target)[0] != '/') {
+            continue;
+        }
+        Add(ev, target->substr(1), "proc");
+    }
+    closedir(dir);
+}
+
+std::vector<std::string> PidsForComm(const Root& root, const std::string& comm) {
+    std::vector<std::string> pids;
+    auto proc = root.HostPath("proc");
+    if (!proc) {
+        return pids;
+    }
+    DIR* dir = opendir(proc->c_str());
+    if (dir == nullptr) {
+        return pids;
+    }
+    while (dirent* ent = readdir(dir)) {
+        std::string name = ent->d_name;
+        if (name.empty() || name.find_first_not_of("0123456789") != std::string::npos) {
+            continue;
+        }
+        auto host = root.HostPath("proc/" + name + "/comm");
+        if (!host) {
+            continue;
+        }
+        std::vector<std::uint8_t> bytes;
+        bool truncated = false;
+        if (!ReadFile(*host, &bytes, 256, &truncated).ok) {
+            continue;
+        }
+        std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        text = Trim(text);
+        if (text == comm) {
+            pids.push_back(name);
+        }
+    }
+    closedir(dir);
+    return pids;
+}
+
+struct Entry {
+    std::string kind;
+    std::string value;
+};
+
+Status ParseEntry(const std::string& text, Entry* out) {
+    auto colon = text.find(':');
+    if (colon == std::string::npos || colon == 0 || colon + 1 >= text.size()) {
+        return Status::Fail("entry must be kind:value, got " + text);
+    }
+    out->kind = text.substr(0, colon);
+    out->value = text.substr(colon + 1);
+    if (out->kind != "path" && out->kind != "service" && out->kind != "pid" && out->kind != "comm") {
+        return Status::Fail("unknown entry kind " + out->kind);
+    }
+    return Status::Ok();
+}
+
+void WriteLines(std::ostream& out, const std::vector<std::string>& lines) {
+    for (const std::string& line : lines) {
+        out << line << '\n';
+    }
+}
+
+}  // namespace
+
+int Run(const Request& request, std::string* error) {
+    Root root;
+    Status status = Root::Open(request.root, &root);
+    if (!status.ok) {
+        *error = status.message;
+        return 1;
+    }
+    std::vector<std::string> partitions = request.partitions;
+    if (partitions.empty()) {
+        partitions.push_back("vendor");
+        partitions.push_back("odm");
+    }
+    std::vector<std::string> mechanisms = request.mechanisms;
+    if (mechanisms.empty()) {
+        mechanisms.push_back("filelist");
+    }
+    for (const std::string& name : mechanisms) {
+        if (name != "filelist" && name != "content" && name != "rc" && name != "static" &&
+            name != "ldd" && name != "proc") {
+            *error = "unknown mechanism " + name;
+            return 2;
+        }
+    }
+    if (Has(mechanisms, "content") && request.baseline_root.empty() && !request.write_baseline) {
+        *error = "--mechanism content needs --baseline-root";
+        return 2;
+    }
+
+    std::vector<Entry> entries;
+    for (const std::string& text : request.entries) {
+        Entry entry;
+        status = ParseEntry(text, &entry);
+        if (!status.ok) {
+            *error = status.message;
+            return 2;
+        }
+        entries.push_back(entry);
+    }
+    const bool wants_seed = Has(mechanisms, "static") || Has(mechanisms, "ldd") || Has(mechanisms, "proc");
+    const bool has_seed = !entries.empty() || request.entries_from_rc || request.entries_from_elf;
+    if (wants_seed && !has_seed && !request.write_baseline) {
+        *error = "static, ldd, and proc need --entry or --entries-from";
+        return 2;
+    }
+
+    std::vector<Partition> located;
+    bool any = false;
+    for (const std::string& name : partitions) {
+        Partition partition = root.Locate(name);
+        if (!partition.host_dir.empty()) {
+            any = true;
+        }
+        located.push_back(partition);
+    }
+    if (!any && !Has(mechanisms, "proc") && !Has(mechanisms, "rc")) {
+        *error = "none of the partitions are in " + root.host();
+        return 1;
+    }
+
+    Evidence ev;
+    ev.notes.push_back(std::string("root ") + RootKindName(root.kind()) + " " + root.host());
+    for (const Partition& partition : located) {
+        if (partition.dangling && partition.host_dir.empty()) {
+            ev.notes.push_back("partition " + partition.name + " dangles" +
+                               (partition.link_target.empty() ? "" : " -> " + partition.link_target));
+        } else if (partition.host_dir.empty()) {
+            ev.notes.push_back("partition " + partition.name + " is absent");
+        } else {
+            ev.notes.push_back("partition " + partition.name + " at " + partition.host_dir);
+        }
+    }
+
+    auto walk_all = [&](const Root& which, std::vector<std::string>* files) -> Status {
+        std::vector<std::string> skip;
+        std::vector<Partition> parts;
+        for (const std::string& name : partitions) {
+            parts.push_back(which.Locate(name));
+        }
+        for (const Partition& partition : parts) {
+            if (partition.host_dir.empty()) {
+                continue;
+            }
+            for (const Partition& other : parts) {
+                if (other.name == partition.name || other.host_dir.empty()) {
+                    continue;
+                }
+                if (Inside(partition.host_dir, other.host_dir)) {
+                    skip.push_back(other.host_dir);
+                }
+            }
+            WalkResult walked;
+            Status walked_status = WalkPartition(which, partition, skip, &walked);
+            if (!walked_status.ok) {
+                return walked_status;
+            }
+            files->insert(files->end(), walked.files.begin(), walked.files.end());
+            ev.notes.insert(ev.notes.end(), walked.notes.begin(), walked.notes.end());
+            skip.clear();
+        }
+        std::sort(files->begin(), files->end());
+        files->erase(std::unique(files->begin(), files->end()), files->end());
+        return Status::Ok();
+    };
+
+    std::vector<std::string> listed;
+    if (request.write_baseline || Has(mechanisms, "filelist") || Has(mechanisms, "content") ||
+        request.entries_from_elf) {
+        status = walk_all(root, &listed);
+        if (!status.ok) {
+            *error = status.message;
+            return 1;
+        }
+    }
+    if (request.write_baseline) {
+        std::ostream* out = &std::cout;
+        std::ofstream file;
+        if (!request.output_path.empty()) {
+            file.open(request.output_path);
+            if (!file) {
+                *error = "output " + request.output_path + ": " + std::strerror(errno);
+                return 1;
+            }
+            out = &file;
+        }
+        WriteLines(*out, listed);
+        return 0;
+    }
+    if (Has(mechanisms, "filelist")) {
+        for (const std::string& path : listed) {
+            Add(&ev, path, "filelist");
+        }
+    }
+
+    std::set<std::string> baseline;
+    if (!request.baseline_file.empty()) {
+        status = LoadBaseline(request.baseline_file, &baseline);
+        if (!status.ok) {
+            *error = status.message;
+            return 1;
+        }
+    }
+    if (Has(mechanisms, "content")) {
+        Root other;
+        status = Root::Open(request.baseline_root, &other);
+        if (!status.ok) {
+            *error = status.message;
+            return 1;
+        }
+        std::vector<std::string> other_files;
+        status = walk_all(other, &other_files);
+        if (!status.ok) {
+            *error = status.message;
+            return 1;
+        }
+        std::set<std::string> other_set(other_files.begin(), other_files.end());
+        for (const std::string& path : listed) {
+            if (!other_set.count(path)) {
+                continue;
+            }
+            auto left = root.HostPath(path);
+            auto right = other.HostPath(path);
+            if (left && right && !FilesEqual(*left, *right)) {
+                Add(&ev, path, "content");
+            }
+        }
+    }
+
+    RcImage image;
+    if (Has(mechanisms, "rc") || request.entries_from_rc) {
+        status = LoadInit(root, request.sdk, &image);
+        if (!status.ok) {
+            *error = status.message;
+            return 1;
+        }
+        ev.notes.insert(ev.notes.end(), image.notes.begin(), image.notes.end());
+    }
+
+    std::vector<std::string> service_filters;
+    for (const Entry& entry : entries) {
+        if (entry.kind == "service") {
+            service_filters.push_back(entry.value);
+        }
+    }
+    std::vector<std::string> seeds;
+    auto take_named = [&](const std::string& path) {
+        if (path.empty()) {
+            return;
+        }
+        seeds.push_back(path);
+        if (!Has(mechanisms, "rc") || !UnderPartition(path, partitions)) {
+            return;
+        }
+        if (!root.Exists(path)) {
+            ev.notes.push_back("missing " + path);
+            return;
+        }
+        Add(&ev, path, "rc");
+    };
+    auto take_service = [&](const Service& service) {
+        take_named(service.binary);
+        for (const std::string& file : service.files) {
+            take_named(file);
+        }
+    };
+    if (Has(mechanisms, "rc") || request.entries_from_rc) {
+        if (service_filters.empty()) {
+            for (const auto& item : image.services) {
+                if (!item.second.empty()) {
+                    take_service(item.second.front());
+                }
+            }
+            for (const std::string& exec_path : image.execs) {
+                take_named(exec_path);
+            }
+        } else {
+            for (const std::string& name : service_filters) {
+                auto it = image.services.find(name);
+                if (it == image.services.end() || it->second.empty()) {
+                    ev.notes.push_back("service not defined: " + name);
+                    continue;
+                }
+                take_service(it->second.front());
+            }
+        }
+    }
+    for (const Entry& entry : entries) {
+        if (entry.kind == "path") {
+            std::string path = entry.value;
+            while (!path.empty() && path.front() == '/') {
+                path.erase(path.begin());
+            }
+            seeds.push_back(path);
+        }
+    }
+    if (request.entries_from_elf) {
+        for (const std::string& path : listed) {
+            auto host = root.HostPath(path);
+            if (!host) {
+                continue;
+            }
+            ElfInfo info;
+            if (InspectElf(*host, 64, &info).ok && info.is_elf) {
+                seeds.push_back(path);
+            }
+        }
+    }
+
+    if (Has(mechanisms, "static")) {
+        StaticClosure(root, partitions, seeds, &ev);
+    }
+    if (Has(mechanisms, "ldd")) {
+        bool warned = false;
+        for (const std::string& path : seeds) {
+            auto host = root.HostPath(path);
+            if (!host) {
+                ev.notes.push_back("missing " + path);
+                continue;
+            }
+            std::vector<std::string> loaded;
+            std::string note;
+            status = TraceLoaded(*host, &loaded, &note);
+            if (!status.ok) {
+                *error = status.message;
+                return 1;
+            }
+            if (!note.empty() && !warned) {
+                ev.notes.push_back(note);
+                warned = true;
+            }
+            for (const std::string& loaded_path : loaded) {
+                if (UnderPartition(loaded_path, partitions)) {
+                    Add(&ev, loaded_path, "ldd");
+                }
+            }
+            if (UnderPartition(path, partitions) && note.empty()) {
+                Add(&ev, path, "ldd");
+            }
+        }
+    }
+    if (Has(mechanisms, "proc")) {
+        if (!root.HostPath("proc")) {
+            ev.notes.push_back("proc is not mounted in this root");
+        }
+        for (const Entry& entry : entries) {
+            if (entry.kind == "pid") {
+                ReadProc(root, entry.value, &ev);
+            } else if (entry.kind == "comm") {
+                auto pids = PidsForComm(root, entry.value);
+                if (pids.empty()) {
+                    ev.notes.push_back("no process named " + entry.value);
+                }
+                for (const std::string& pid : pids) {
+                    ReadProc(root, pid, &ev);
+                }
+            }
+        }
+    }
+
+    std::vector<std::string> emitted;
+    std::vector<std::string> unreached;
+    for (const std::string& path : ev.paths) {
+        if (!UnderPartition(path, partitions)) {
+            continue;
+        }
+        const std::set<std::string>& why = ev.why[path];
+        bool reached = why.count("rc") || why.count("static") || why.count("ldd") || why.count("proc");
+        if (request.only_reached && !reached) {
+            if (why.count("filelist")) {
+                unreached.push_back(path);
+            }
+            continue;
+        }
+        bool differs = why.count("content") != 0;
+        if (baseline.count(path) && !differs) {
+            continue;
+        }
+        emitted.push_back(path);
+    }
+    if (request.only_reached && Has(mechanisms, "filelist")) {
+        ev.notes.push_back("unreached " + std::to_string(unreached.size()));
+        ev.notes.insert(ev.notes.end(), unreached.begin(), unreached.end());
+    }
+
+    std::ostream* out = &std::cout;
+    std::ofstream file;
+    if (!request.output_path.empty()) {
+        file.open(request.output_path);
+        if (!file) {
+            *error = "output " + request.output_path + ": " + std::strerror(errno);
+            return 1;
+        }
+        out = &file;
+    }
+    WriteLines(*out, emitted);
+
+    std::ostream* report = &std::cerr;
+    std::ofstream report_file;
+    if (!request.report_path.empty()) {
+        report_file.open(request.report_path);
+        if (!report_file) {
+            *error = "report " + request.report_path + ": " + std::strerror(errno);
+            return 1;
+        }
+        report = &report_file;
+    }
+    for (const std::string& note : ev.notes) {
+        *report << note << '\n';
+    }
+    for (const std::string& path : emitted) {
+        const std::set<std::string>& why = ev.why[path];
+        if (why.size() == 1 && why.count("filelist")) {
+            continue;
+        }
+        *report << path;
+        for (const std::string& mechanism : why) {
+            *report << '\t' << mechanism;
+        }
+        *report << '\n';
+    }
+    return 0;
+}
