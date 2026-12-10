@@ -301,6 +301,61 @@ else
     echo "ok  module-info-warning"
 fi
 
+mkdir -p "$tree/vendor/lib/rfsa/adsp"
+echo skel > "$tree/vendor/lib/rfsa/adsp/libneeded.so"
+cat > "$TMP/suffix.json" <<'EOF'
+{
+  "libneeded": {
+    "installed": ["out/target/product/dev/system/lib64/libneeded.so"]
+  },
+  "foo": {
+    "installed": ["out/target/product/dev/system/bin/foo"]
+  },
+  "keep": {
+    "installed": ["out/target/product/dev/system/etc/keep"]
+  }
+}
+EOF
+got=$(gen --root "$tree" --module-info "$TMP/suffix.json" --report "$TMP/suffix.report")
+for line in \
+    'vendor/lib64/libneeded.so;MODULE_SUFFIX=_vendor' \
+    'vendor/bin/foo;MODULE_SUFFIX=_vendor' \
+    'vendor/etc/keep.cfg' \
+    'vendor/lib64/libonly.so' \
+    'vendor/lib/rfsa/adsp/libneeded.so'
+ do
+    if ! printf '%s\n' "$got" | grep -F -x -q "$line"; then
+        echo "FAIL module-suffix ($line)" >&2
+        printf '%s\n' "$got" >&2
+        fail=1
+    else
+        echo "ok  module-suffix ($line)"
+    fi
+done
+
+cat > "$TMP/suffix-clash.json" <<'EOF'
+{
+  "libneeded": {
+    "installed": ["out/target/product/dev/system/lib64/libneeded.so"]
+  },
+  "libneeded_vendor": {
+    "installed": ["out/target/product/dev/system/lib64/libneeded_vendor.so"]
+  }
+}
+EOF
+got=$(gen --root "$tree" --module-info "$TMP/suffix-clash.json" --report "$TMP/suffix-clash.report")
+if printf '%s\n' "$got" | grep -F -x -q 'vendor/lib64/libneeded.so;MODULE_SUFFIX=_vendor'; then
+    echo "FAIL module-suffix-clash" >&2
+    fail=1
+elif ! grep -q 'warning: not suffixing vendor/lib64/libneeded.so; source module libneeded_vendor already exists' \
+    "$TMP/suffix-clash.report"; then
+    echo "FAIL module-suffix-clash-warning" >&2
+    cat "$TMP/suffix-clash.report" >&2
+    fail=1
+else
+    echo "ok  module-suffix-clash"
+fi
+
 base=$TMP/base
 mkdir -p "$base/vendor/etc"
 echo other > "$base/vendor/etc/keep.cfg"

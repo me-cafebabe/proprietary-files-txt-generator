@@ -76,8 +76,12 @@ carry `rc`, `static`, `ldd`, or `proc`.
 `module-info.json` (partition paths only) and is the set of modules the tree
 can build, not the set this product installs. A path that is left out is a
 `warning: filtered by baseline` line, with the module name when it came from
-`module-info.json`. A `content` hit (same relative path, different bytes,
-against `--baseline-root`) is kept anyway.
+`module-info.json`. A shared library or `bin/` file that remains, but whose
+extract-utils package name is one of those module names, is written with
+`;MODULE_SUFFIX=_vendor`. `lib` and `lib64` share that name. If `<name>_vendor`
+is already a source module, do not invent another suffix; warn and leave the
+line unchanged. A `content` hit (same relative path, different bytes, against
+`--baseline-root`) is kept anyway.
 
 `static` resolves `DT_NEEDED` for one Android ABI. Search the runpath (with
 `$ORIGIN` replaced by the referring file's directory), then that file's own

@@ -66,6 +66,9 @@ struct Baseline {
     // Module names from module-info.json that install each path. Empty for a
     // plain path list.
     std::map<std::string, std::set<std::string>> modules;
+    // Every module the source tree defines. Used to detect a prebuilt whose
+    // generated name would clash.
+    std::set<std::string> module_names;
 };
 
 void AddBaselinePath(Baseline* out, std::string path, const std::string& module) {
@@ -392,6 +395,7 @@ class ModuleInfoParser {
             if (!status.ok) {
                 return status;
             }
+            out_->module_names.insert(module);
             status = Expect(':');
             if (!status.ok) {
                 return status;
@@ -481,6 +485,68 @@ Status LoadModuleInfo(const std::string& path, Baseline* out) {
         return Status::Fail(status.message + " in " + path);
     }
     return Status::Ok();
+}
+
+// extract-utils applies MODULE_SUFFIX only for shared libraries and binaries.
+// The package name is the .so stem, or the full basename of a file under bin/.
+std::optional<std::string> SuffixPackageName(const std::string& path) {
+    std::vector<std::string> parts;
+    std::string token;
+    for (char ch : path) {
+        if (ch == '/') {
+            if (!token.empty()) {
+                parts.push_back(token);
+                token.clear();
+            }
+            continue;
+        }
+        token.push_back(ch);
+    }
+    if (!token.empty()) {
+        parts.push_back(token);
+    }
+    if (parts.size() < 2) {
+        return std::nullopt;
+    }
+    for (std::size_t i = 1; i + 1 < parts.size(); ++i) {
+        if (parts[i] == "lib" && parts[i + 1] == "rfsa") {
+            return std::nullopt;
+        }
+    }
+    bool in_bin = false;
+    bool in_lib = false;
+    for (std::size_t i = 1; i + 1 < parts.size(); ++i) {
+        if (parts[i] == "bin") {
+            in_bin = true;
+        }
+        if (parts[i] == "lib" || parts[i] == "lib64") {
+            in_lib = true;
+        }
+    }
+    const std::string& base = parts.back();
+    if (in_bin) {
+        return base;
+    }
+    constexpr std::string_view kSo = ".so";
+    if (in_lib && base.size() > kSo.size() &&
+        base.compare(base.size() - kSo.size(), kSo.size(), kSo) == 0) {
+        return base.substr(0, base.size() - kSo.size());
+    }
+    return std::nullopt;
+}
+
+std::string WithModuleSuffix(const std::string& path, const Baseline& baseline, Evidence* ev) {
+    auto package = SuffixPackageName(path);
+    if (!package || baseline.module_names.count(*package) == 0) {
+        return path;
+    }
+    const std::string suffixed = *package + "_vendor";
+    if (baseline.module_names.count(suffixed) != 0) {
+        ev->notes.push_back("warning: not suffixing " + path + "; source module " + suffixed +
+                            " already exists");
+        return path;
+    }
+    return path + ";MODULE_SUFFIX=_vendor";
 }
 
 void NoteFiltered(Evidence* ev, const std::string& path, const Baseline& baseline) {
@@ -1298,7 +1364,12 @@ int Run(const Request& request, std::string* error) {
         }
         out = &file;
     }
-    WriteLines(*out, emitted);
+    std::vector<std::string> lines;
+    lines.reserve(emitted.size());
+    for (const std::string& path : emitted) {
+        lines.push_back(WithModuleSuffix(path, baseline, &ev));
+    }
+    WriteLines(*out, lines);
 
     std::ostream* report = &std::cerr;
     std::ofstream report_file;

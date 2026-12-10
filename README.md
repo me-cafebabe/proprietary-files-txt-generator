@@ -85,6 +85,13 @@ not only the modules this product installs, so a filtered path is one that can
 be built from source. The warning names the module. Host, data, and test
 installs are ignored.
 
+A shared library or a `bin/` file whose module name is already one of those
+modules gets `;MODULE_SUFFIX=_vendor`. `lib` and `lib64` copies of one library
+are one module, so both lines get it. The name is the `.so` stem, or the full
+basename under `bin/`. If `<name>_vendor` is also a source module, the line is
+left unchanged and the report says why. Other files are copied without a
+module name, so they are not suffixed.
+
 The file to pass is the merged one, `out/target/product/<product>/module-info.json`.
 `m module-info` writes it. Soong also writes
 `out/soong/module-info-<product>.json`; that copy has no Make modules.
