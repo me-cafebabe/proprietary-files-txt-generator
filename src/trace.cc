@@ -803,7 +803,7 @@ int Run(const Request& request, std::string* error) {
     std::vector<std::string> emitted;
     std::vector<std::string> unreached;
     for (const std::string& path : ev.paths) {
-        if (!UnderPartition(path, partitions)) {
+        if (!UnderPartition(path, partitions) || PointsAtToybox(root, path)) {
             continue;
         }
         const std::set<std::string>& why = ev.why[path];

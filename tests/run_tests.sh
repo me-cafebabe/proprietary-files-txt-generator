@@ -45,14 +45,23 @@ sib=$TMP/sibling
 mkdir -p "$sib/system/bin" "$sib/vendor/bin" "$sib/vendor/etc" "$sib/odm/etc"
 echo system > "$sib/system/bin/sh"
 echo vendor > "$sib/vendor/bin/a"
+echo toybox > "$sib/vendor/bin/toybox_vendor"
+ln -s toybox_vendor "$sib/vendor/bin/ls"
+ln -s /system/bin/toybox "$sib/vendor/bin/sh"
 echo cfg > "$sib/vendor/etc/keep.cfg"
 echo odm > "$sib/odm/etc/b"
 ln -s /vendor "$sib/system/vendor"
 ln -s /etc/hostname "$sib/vendor/bin/escape"
 
 got=$(gen --root "$sib")
-want=$(printf '%s\n' odm/etc/b vendor/bin/a vendor/bin/escape vendor/etc/keep.cfg)
+want=$(printf '%s\n' odm/etc/b vendor/bin/a vendor/bin/escape vendor/bin/toybox_vendor \
+    vendor/etc/keep.cfg)
 check sibling "$want" "$got"
+
+mkdir -p "$sib/vendor/etc/init"
+echo 'service vendor.ls /vendor/bin/ls' > "$sib/vendor/etc/init/ls.rc"
+got=$(gen --root "$sib" --mechanism rc --only-reached --entries-from rc)
+check sibling-toybox-rc "" "$got"
 
 got=$(gen --root "$sib" --write-baseline --partition system)
 want=$(printf '%s\n' system/bin/sh system/vendor)

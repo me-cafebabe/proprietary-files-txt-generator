@@ -16,6 +16,14 @@
 
 namespace {
 
+bool IsToyboxProgramName(std::string_view name) {
+    auto slash = name.rfind('/');
+    if (slash != std::string_view::npos) {
+        name.remove_prefix(slash + 1);
+    }
+    return name == "toybox" || StartsWith(name, "toybox_");
+}
+
 bool SkipHost(const std::vector<std::string>& skip, const std::string& host) {
     for (const std::string& item : skip) {
         if (item == host) {
@@ -57,8 +65,11 @@ Status WalkDir(const Root& root, const Partition& partition, const std::string& 
             continue;
         }
         if (IsSymlink(st)) {
-            out->files.push_back(child_device);
             auto target = ReadLink(child_host);
+            if (target && IsToyboxProgramName(*target)) {
+                continue;
+            }
+            out->files.push_back(child_device);
             if (!target) {
                 out->notes.push_back("unreadable symlink " + child_device);
                 continue;
@@ -109,6 +120,17 @@ Status WalkDir(const Root& root, const Partition& partition, const std::string& 
 }
 
 }  // namespace
+
+bool PointsAtToybox(const Root& root, const std::string& device_path) {
+    std::string host = JoinPath(root.host(), device_path);
+    struct stat st;
+    bool present = false;
+    if (!LstatPath(host, &st, &present).ok || !present || !IsSymlink(st)) {
+        return false;
+    }
+    auto target = ReadLink(host);
+    return target && IsToyboxProgramName(*target);
+}
 
 Status WalkPartition(const Root& root, const Partition& partition,
                      const std::vector<std::string>& skip_host_dirs, WalkResult* out) {

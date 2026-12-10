@@ -56,7 +56,10 @@ on a newer workstation still runs on an Android emulator.
 
 `--partition NAME` replaces the default `vendor` plus `odm`. Repeat it for
 `system`, `system_ext`, `product`, or any other directory that is a partition.
-`lost+found` is skipped.
+`lost+found` is skipped. A symlink to the toybox program (`toybox` or
+`toybox_*`, such as `toybox_vendor`) is skipped; the toybox binary itself
+stays. The walk does not stop at a mount point, so a filesystem mounted
+inside the partition is listed under that partition's prefix.
 
 ## Baseline
 
