@@ -63,7 +63,9 @@ same function before they are compared.
 
 When two selected partitions share a host directory (odm's directory is
 `vendor/odm`), the walk of the parent skips that directory so the files are
-emitted once, under `odm/`.
+emitted once, under `odm/`. A symlink that is only the fold prefix, such as
+`vendor/odm` -> `/odm` on a device with its own odm partition, is not an
+entry. Folding it would emit the partition name with no file after it.
 
 ## Mechanisms
 

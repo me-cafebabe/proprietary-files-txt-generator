@@ -23,6 +23,8 @@ struct WalkResult {
 // that stay inside the partition are descended, so names that are links still
 // appear. lost+found is an ext artifact and is not a partition file.
 // A symlink whose target is toybox, or toybox_*, is not listed.
+// A symlink whose path is only a folded partition prefix (vendor/odm -> /odm)
+// is not listed. The name alone is not a file.
 // mounts are canonical paths from /proc/mounts. A mount strictly inside the
 // partition is not descended.
 Status WalkPartition(const Root& root, const Partition& partition,

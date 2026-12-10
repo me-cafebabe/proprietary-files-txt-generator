@@ -87,8 +87,18 @@ else
 fi
 
 got=$(gen --root "$sib" --write-baseline --partition system)
-want=$(printf '%s\n' system/bin/sh vendor)
+want=$(printf '%s\n' system/bin/sh)
 check sibling-system "$want" "$got"
+
+# /vendor/odm -> /odm is the dedicated partition, not a file named odm.
+alias=$TMP/alias
+mkdir -p "$alias/vendor/bin" "$alias/odm/etc"
+echo vendor > "$alias/vendor/bin/a"
+echo odm > "$alias/odm/etc/b"
+ln -s /odm "$alias/vendor/odm"
+got=$(gen --root "$alias" --partition vendor --partition odm)
+want=$(printf '%s\n' odm/etc/b vendor/bin/a)
+check partition-alias "$want" "$got"
 
 fold=$TMP/fold
 mkdir -p "$fold/system/bin" "$fold/system/product/etc" "$fold/system/vendor/odm/etc" \

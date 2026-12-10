@@ -90,7 +90,9 @@ directory actually is. The folds are `system/vendor` to `vendor`,
 prefix wins, so `system/vendor/odm` is `odm`. A doubled partition image
 (`system/system/vendor`, `vendor/vendor/odm`) is the same fold. `--baseline`
 and `--module-info` rewrite those prefixes before comparing, so a baseline
-line `vendor/odm/etc/foo` filters the output line `odm/etc/foo`.
+line `vendor/odm/etc/foo` filters the output line `odm/etc/foo`. A symlink
+that is only that prefix, such as `vendor/odm` -> `/odm` when odm is its own
+partition, is not an entry.
 
 `lost+found` is skipped. A symlink to the toybox program (`toybox` or
 `toybox_*`, such as `toybox_vendor`) is skipped; the toybox binary itself

@@ -125,7 +125,14 @@ Status WalkDir(const Root& root, const Partition& partition, const std::string& 
             if (target && IsToyboxProgramName(*target)) {
                 continue;
             }
-            out->files.push_back(child_device);
+            // /vendor/odm -> /odm is how a dedicated odm partition is reached
+            // from vendor. Folding that link path yields the name "odm" and
+            // nothing else, which is not a file. Files under the partition
+            // are listed when that partition is walked.
+            const std::string folded = CanonicalPartitionPath(child_device);
+            if (folded.find('/') != std::string::npos || folded == child_device) {
+                out->files.push_back(child_device);
+            }
             if (!target) {
                 out->notes.push_back("unreadable symlink " + child_device);
                 continue;
