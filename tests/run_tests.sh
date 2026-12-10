@@ -242,6 +242,25 @@ else
     echo "ok  rc-missing-note"
 fi
 
+# comm keeps 15 bytes. Two android.hardware.* processes share that prefix.
+# cmdline tells them apart.
+procroot=$TMP/procroot
+mkdir -p "$procroot/vendor/bin/hw" "$procroot/proc/1" "$procroot/proc/2"
+echo foo > "$procroot/vendor/bin/hw/android.hardware.foo"
+echo km > "$procroot/vendor/bin/hw/android.hardware.keymaster@4.1-service-qti"
+printf 'android.hardwar\n' > "$procroot/proc/1/comm"
+printf 'android.hardware.foo\0' > "$procroot/proc/1/cmdline"
+printf '%s\n' '7f000000-7f001000 r-xp 00000000 00:00 1 /vendor/bin/hw/android.hardware.foo' \
+    > "$procroot/proc/1/maps"
+printf 'keymaster@4.1-s\n' > "$procroot/proc/2/comm"
+printf 'android.hardware.keymaster@4.1-service-qti\0' > "$procroot/proc/2/cmdline"
+printf '%s\n' '7f000000-7f001000 r-xp 00000000 00:00 1 /vendor/bin/hw/android.hardware.keymaster@4.1-service-qti' \
+    > "$procroot/proc/2/maps"
+got=$(gen --root "$procroot" --partition vendor --mechanism proc --only-reached \
+    --entry comm:android.hardware.keymaster@4.1-service-qti)
+want=$(printf '%s\n' vendor/bin/hw/android.hardware.keymaster@4.1-service-qti)
+check proc-comm "$want" "$got"
+
 got=$(gen --root "$tree" --mechanism static --only-reached \
     --entry path:vendor/bin/foo --report "$TMP/static.txt")
 want=$(printf '%s\n' vendor/bin/foo vendor/etc/keep.cfg vendor/lib64/libneeded.so)

@@ -935,21 +935,26 @@ std::vector<std::string> PidsForComm(const Root& root, const std::string& comm) 
         }
         std::string text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         text = Trim(text);
-        // /proc/pid/comm keeps 15 bytes. The executable name lives in cmdline.
-        bool match = text == comm || (comm.size() > 15 && text == comm.substr(0, 15));
-        if (!match) {
-            auto cmdline = root.HostPath("proc/" + name + "/cmdline");
-            std::vector<std::uint8_t> args;
-            bool args_truncated = false;
-            if (cmdline && ReadFile(*cmdline, &args, 4096, &args_truncated).ok) {
-                std::string argv0(reinterpret_cast<const char*>(args.data()),
-                                  strnlen(reinterpret_cast<const char*>(args.data()), args.size()));
-                auto slash = argv0.rfind('/');
-                if (slash != std::string::npos) {
-                    argv0.erase(0, slash + 1);
-                }
-                match = argv0 == comm;
+        // comm keeps 15 bytes, so android.hardware.* all share one prefix.
+        // cmdline has the executable name. Use the prefix only when cmdline
+        // cannot be read.
+        bool match = text == comm;
+        bool cmdline_read = false;
+        auto cmdline = root.HostPath("proc/" + name + "/cmdline");
+        std::vector<std::uint8_t> args;
+        bool args_truncated = false;
+        if (cmdline && ReadFile(*cmdline, &args, 4096, &args_truncated).ok) {
+            cmdline_read = true;
+            std::string argv0(reinterpret_cast<const char*>(args.data()),
+                              strnlen(reinterpret_cast<const char*>(args.data()), args.size()));
+            auto slash = argv0.rfind('/');
+            if (slash != std::string::npos) {
+                argv0.erase(0, slash + 1);
             }
+            match = match || argv0 == comm;
+        }
+        if (!match && !cmdline_read && comm.size() > 15 && text == comm.substr(0, 15)) {
+            match = true;
         }
         if (match) {
             pids.push_back(name);

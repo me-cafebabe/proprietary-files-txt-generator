@@ -158,8 +158,10 @@ The value is `kind:value`. A leading `/` on a path is stripped, so
 `service:` uses init's first definition of the name. A later duplicate is
 reported and left unused. With any `service:` entry, the rc results are those
 services alone: the other services and the `exec` lines stay out of the rc
-results. `comm:` matches `/proc/<pid>/comm` and also the executable name,
-because the kernel keeps 15 bytes in `comm`.
+results. `comm:` matches `/proc/<pid>/comm` exactly, and matches the executable
+name in `/proc/<pid>/cmdline`. The kernel keeps 15 bytes in `comm`, and
+many processes share that prefix, so a longer name uses the prefix only
+when cmdline cannot be read.
 
 `rc:REL` is how a file outside the init scan gets read. The scan is one
 directory level, and a path containing `${...}` is left unresolved, so

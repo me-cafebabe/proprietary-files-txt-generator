@@ -97,7 +97,9 @@ root.
 itself. A shared object has no `PT_INTERP`; use a `linker` or `linker64` under
 `system/bin` (one directory level down included) whose `e_machine` matches. On
 a workstation the exec fails; say so and do not invent a closure. `proc` reads
-`proc/` under the root only.
+`proc/` under the root only. `comm:` matches `/proc/pid/comm` exactly and the
+executable name in `cmdline`. `comm` keeps 15 bytes, and `android.hardware.*`
+share that prefix, so the prefix is a match only when cmdline cannot be read.
 
 `rc` follows init: line continuation, quotes, one-level directory imports, the
 first service of a given name, APEX rc version at most `--sdk`. `disabled` is
