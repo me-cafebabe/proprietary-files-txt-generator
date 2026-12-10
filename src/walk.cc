@@ -152,7 +152,9 @@ Status WalkDir(const Root& root, const Partition& partition, const std::string& 
             if (target_present && IsDirectory(target_st) && !IsSymlink(target_st) && inside &&
                 !SkipHost(skip_host_dirs, *host)) {
                 if (*host != partition.host_dir && IsListedMount(*host, mounts)) {
-                    out->notes.push_back("mount point " + *linked);
+                    // Several vendor symlinks share one firmware mount. Name the
+                    // link, or every one of them is reported as that mount.
+                    out->notes.push_back("mount point " + child_device + " -> " + *linked);
                     continue;
                 }
                 status = WalkDir(root, partition, *host, *linked, skip_host_dirs, mounts, seen, out);
